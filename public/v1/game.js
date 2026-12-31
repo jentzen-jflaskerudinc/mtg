@@ -22,6 +22,20 @@
     { key: 'ring', label: 'RING-BEARER', hint: 'THE RING TEMPTS YOU' },
   ];
 
+  // seat colours: the first six are dealt out in seat order, any player can change theirs
+  const COLORS = [
+    { key: 'red', label: 'RED', hex: '#D8453A' },
+    { key: 'blue', label: 'BLUE', hex: '#3F7FD6' },
+    { key: 'green', label: 'GREEN', hex: '#3FA65A' },
+    { key: 'gold', label: 'GOLD', hex: '#C9A227' },
+    { key: 'purple', label: 'PURPLE', hex: '#8A5CD6' },
+    { key: 'teal', label: 'TEAL', hex: '#2FB3A6' },
+    { key: 'orange', label: 'ORANGE', hex: '#E07B2E' },
+    { key: 'white', label: 'WHITE', hex: '#E9E2CF' },
+    { key: 'none', label: 'NO COLOUR', hex: '' },
+  ];
+  const colorKey = (k) => (COLORS.some((c) => c.key === k) ? k : '');
+
   const int = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.trunc(Number(n) || 0)));
   const str = (s, max) => String(s == null ? '' : s).trim().slice(0, max);
 
@@ -41,9 +55,9 @@
     };
   }
 
-  function blankSeat(life) {
+  function blankSeat(life, color) {
     return {
-      name: '', life, cmd: {}, ctr: {}, shown: {}, custom: [], customStatus: [], flags: {},
+      name: '', color: color || '', life, cmd: {}, ctr: {}, shown: {}, custom: [], customStatus: [], flags: {},
       tax: 0, cmdrs: [], out: false, owner: null, connected: false,
     };
   }
@@ -58,7 +72,7 @@
       locked: !!opts.locked,
       spectators: opts.spectators !== false,
       settings: s,
-      seats: Array.from({ length: s.players }, () => blankSeat(s.life)),
+      seats: Array.from({ length: s.players }, (_, k) => blankSeat(s.life, COLORS[k % 8].key)),
       monarch: -1,
       initiative: -1,
       active: 0,
@@ -123,6 +137,13 @@
     const stack = (g.extra || []).slice();
     while (stack.length) { const j = stack.pop(); if (!isDead(g, j)) return { seat: j, extra: true }; }
     return { seat: nextActive(g).seat, extra: false };
+  }
+  // a seat's colour as a hex string ('' = none); games saved before colours fall back to seat order
+  function seatColor(g, i) {
+    const s = g.seats[i];
+    if (!s) return '';
+    const c = COLORS.find((x) => x.key === (s.color || COLORS[i % 8].key));
+    return c ? c.hex : '';
   }
   const seatLabel = (g, i) => (g.seats[i] && g.seats[i].name) || 'PLAYER ' + (i + 1);
 
@@ -195,6 +216,12 @@
         if (!needSeat()) return null;
         S.tax = int(S.tax + int(a.d, -20, 20), 0, 99);
         break;
+      case 'color': {
+        const key = colorKey(a.key);
+        if (!needSeat() || !key || S.color === key) return null;
+        S.color = key;
+        break;
+      }
       case 'name':
         if (!needSeat()) return null;
         S.name = str(a.name, 24);
@@ -272,7 +299,7 @@
       }
       case 'reset':
         next.seats = next.seats.map((s) => ({
-          ...blankSeat(next.settings.life), name: s.name, cmdrs: s.cmdrs, owner: s.owner, connected: s.connected,
+          ...blankSeat(next.settings.life, s.color), name: s.name, cmdrs: s.cmdrs, owner: s.owner, connected: s.connected,
           custom: s.custom, customStatus: s.customStatus,
         }));
         next.monarch = -1;
@@ -317,6 +344,7 @@
       return {
         ...b,
         name: str(x.name, 24),
+        color: colorKey(x.color),
         life: int(x.life, 0, 999),
         cmd: nums(x.cmd, 99),
         ctr: nums(x.ctr, 999),
@@ -351,7 +379,7 @@
   }
 
   return {
-    MAX_SEATS, COUNTERS, STATUSES, CODE_CHARS,
+    MAX_SEATS, COUNTERS, STATUSES, COLORS, CODE_CHARS, seatColor,
     makeCode, normSettings, newGame, apply, sanitize,
     counterKinds, statusKinds, hasFlag, cmdMax, isDead, details, activeCount, nextActive, upNext, extraCount, seatLabel,
   };

@@ -166,7 +166,18 @@ function attachV1(server) {
         const next = MTG.apply(ws.room.game, a, now());
         if (!next) return;
         // engine never touches ownership; keep the server's copy authoritative
-        next.seats.forEach((s, i) => { s.owner = ws.room.game.seats[i].owner; });
+        if (a.type === 'swap') {
+          // the host moved two chairs: each player keeps their own seat, so ownership travels with it
+          const x = ws.room.game.seats[a.seat].owner, y = ws.room.game.seats[a.to].owner;
+          next.seats.forEach((s, i) => { s.owner = i === a.seat ? y : i === a.to ? x : ws.room.game.seats[i].owner; });
+          for (const c of ws.room.clients) {
+            if (c.role !== 'player') continue;
+            const k = next.seats.findIndex((s) => s.owner === c.clientId);
+            if (k >= 0 && k !== c.seat) { c.seat = k; send(c, { t: 'sat', seat: k }); }
+          }
+        } else {
+          next.seats.forEach((s, i) => { s.owner = ws.room.game.seats[i].owner; });
+        }
         ws.room.game = next;
         ws.room.touched = now();
         broadcast(ws.room);

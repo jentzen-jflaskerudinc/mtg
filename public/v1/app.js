@@ -28,6 +28,8 @@ const S = {
   clockOffset: 0,
   toast: '',
   tvMirror: false,     // preview: show the TV view of the local game
+  nameEdit: -1,        // seat whose name is being typed in the name editor
+  cmdrPick: -1,        // seat picking a commander from the quick search
 };
 const subs = new Set();
 const set = (patch) => { Object.assign(S, patch); subs.forEach((f) => f()); };
@@ -195,11 +197,15 @@ function useViewport() {
   const read = () => ({ w: (window.visualViewport && window.visualViewport.width) || innerWidth, h: (window.visualViewport && window.visualViewport.height) || innerHeight });
   const [v, setV] = useState(read);
   useEffect(() => {
-    const f = () => setV(read());
+    // while someone is typing, the on-screen keyboard must not reshape the table
+    const typing = () => S.nameEdit >= 0 || S.cmdrPick >= 0 || /^(INPUT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) || '');
+    const f = () => { if (!typing()) setV(read()); };
+    const later = () => setTimeout(f, 350);
+    addEventListener('focusout', later);
     addEventListener('resize', f);
     addEventListener('orientationchange', () => setTimeout(f, 250));
     if (window.visualViewport) window.visualViewport.addEventListener('resize', f);
-    return () => { removeEventListener('resize', f); if (window.visualViewport) window.visualViewport.removeEventListener('resize', f); };
+    return () => { removeEventListener('focusout', later); removeEventListener('resize', f); if (window.visualViewport) window.visualViewport.removeEventListener('resize', f); };
   }, []);
   return v;
 }
@@ -436,18 +442,73 @@ function useDelta(life) {
   return delta;
 }
 
-function Seat({ g, i, q, onMenu, canEdit, showActive }) {
-  const nameRef = useRef(null);
+// a wash of the player's colour over their seat (lighter when commander art is showing)
+const tintStyle = (hex, overArt) => `background:linear-gradient(180deg, ${hex}${overArt ? '4D' : '66'} 0%, ${hex}${overArt ? '1F' : '33'} 55%, ${hex}${overArt ? '33' : '4D'} 100%);box-shadow:inset 0 0 0 2px ${hex}99`;
+
+// ---------- name editor: one big upright box pinned to the top of the screen, clear of the keyboard ----------
+let nameEl = null;
+function openName(i) {
+  if (!S.game || !S.game.seats[i]) return;
+  // focus inside the tap itself so phones bring the keyboard up
+  if (nameEl) { nameEl.value = S.game.seats[i].name || ''; try { nameEl.focus(); nameEl.select(); } catch {} }
+  set({ nameEdit: i });
+}
+function closeName(save) {
+  const i = S.nameEdit;
+  if (i < 0) return;
+  const v = nameEl ? nameEl.value : '';
+  set({ nameEdit: -1 });
+  if (nameEl) nameEl.blur();
+  if (save && S.game && S.game.seats[i] && v.trim() !== S.game.seats[i].name) dispatch({ type: 'name', seat: i, name: v });
+}
+function NameEditor() {
+  const st = useStore();
+  const i = st.nameEdit;
+  const open = i >= 0 && !!(st.game && st.game.seats[i]);
+  return html`<div class=${'nameEdit' + (open ? ' open' : '')} onPointerDown=${(e) => { if (e.target === e.currentTarget) { e.preventDefault(); closeName(true); } }}>
+    <div class="nameEditBar">
+      <span class="lbl">${open ? 'PLAYER ' + (i + 1) + ' NAME' : ''}</span>
+      <input ref=${(el) => { if (el) nameEl = el; }} class="nameEditIn" type="text" maxlength="24" placeholder="Player name" aria-label="Player name"
+        autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck=${false} enterkeyhint="done" tabindex=${open ? 0 : -1}
+        onKeyDown=${(e) => { if (e.key === 'Enter') closeName(true); else if (e.key === 'Escape') closeName(false); }} />
+      <button class="goldBtn goldTex nameEditDone" tabindex=${open ? 0 : -1} onClick=${() => closeName(true)}>DONE</button>
+    </div>
+  </div>`;
+}
+
+// quick commander search, opened straight from a seat; same top-of-screen sheet as the name editor
+function CmdrPicker() {
+  const st = useStore();
+  const i = st.cmdrPick;
+  const open = i >= 0 && !!(st.game && st.game.seats[i]);
+  const [vh, setVh] = useState(0);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const f = () => setVh(vv ? vv.height : innerHeight);
+    f();
+    if (vv) vv.addEventListener('resize', f);
+    addEventListener('resize', f);
+    return () => { if (vv) vv.removeEventListener('resize', f); removeEventListener('resize', f); };
+  }, []);
+  if (!open) return null;
+  const close = () => set({ cmdrPick: -1 });
+  return html`<div class="nameEdit open" onPointerDown=${(e) => { if (e.target === e.currentTarget) { e.preventDefault(); close(); } }}>
+    <div class="nameEditBar cmdrBar" style=${vh ? { maxHeight: Math.max(220, vh - 28) + 'px' } : null}>
+      <div style="width:100%;display:flex;align-items:center;justify-content:space-between"><span class="lbl" style="width:auto">${MTG.seatLabel(st.game, i).toUpperCase()} · COMMANDER</span>
+        <button class="textBtn" onClick=${close}>CANCEL</button></div>
+      <div style="width:100%"><${CmdrSearch} autoFocus onPick=${(c) => { dispatch({ type: 'addCmdr', seat: i, cmdr: c }); close(); }} /></div>
+    </div>
+  </div>`;
+}
+
+function Seat({ g, i, q, onMenu, canEdit, showActive, mark }) {
   const wasEdit = useRef(canEdit);
   useEffect(() => {
-    if (canEdit && !wasEdit.current && i === S.seat && !g.seats[i].name && nameRef.current && S.role === 'player') nameRef.current.focus();
+    if (canEdit && !wasEdit.current && i === S.seat && !g.seats[i].name && S.role === 'player') openName(i);
     wasEdit.current = canEdit;
   }, [canEdit, S.seat === i]);
   const s = g.seats[i];
   const delta = useDelta(s.life);
-  const [name, setName] = useState(s.name);
-  const focused = useRef(false);
-  useEffect(() => { if (!focused.current) setName(s.name); }, [s.name]);
   const d = (a) => canEdit && dispatch({ ...a, seat: i });
   const det = MTG.details(g, i);
   const n = MTG.activeCount(g, i);
@@ -457,24 +518,23 @@ function Seat({ g, i, q, onMenu, canEdit, showActive }) {
   const art = s.cmdrs[0] && (s.cmdrs[0].art || s.cmdrs[0].image);
   const fs = q.fit ? fitScale(q.w, q.h) : 1;
   const iw = q.w / fs, ih = q.h / fs; // the size the seat is laid out at before shrinking
+  const tint = MTG.seatColor(g, i);
   const compact = ih < 440; // short seats (phones): menu button moves to the corner
   const inStyle = fs === 1 ? { transform: q.rot ? 'rotate(180deg)' : 'none' }
     : { right: 'auto', bottom: 'auto', width: iw + 'px', height: ih + 'px', transformOrigin: '0 0', transform: (q.rot ? `translate(${q.w}px,${q.h}px) rotate(180deg) ` : '') + `scale(${fs})` };
-  return html`<div class="seat" style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`}>
+  return html`<div class=${'seat' + (mark ? ' ' + mark : '')} data-seat=${i} style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`}>
     <div class="seatIn" style=${inStyle}>
       ${art && html`<div class="seatArt" aria-hidden="true" style=${{ backgroundImage: `url("${art}")` }}></div>`}
       <div class="seatShade" aria-hidden="true"></div>
+      ${tint && html`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && html`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g, i) && html`<div class="outVeil" aria-hidden="true">${s.out ? 'CONCEDED' : 'DEFEATED'}</div>`}
       <div style=${`position:absolute;top:${compact ? 14 : 40}px;${centerPos};display:flex;justify-content:center;z-index:2`}>
-        ${!canEdit ? html`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g, i).toUpperCase()}</div>` : html`<input class="nameIn" ref=${nameRef} type="text" aria-label="Player name" placeholder="Player Name" maxlength="24" value=${name}
-          onFocus=${() => { focused.current = true; }}
-          onInput=${(e) => setName(e.target.value)}
-          onBlur=${() => { focused.current = false; if (name !== s.name) d({ type: 'name', name }); }}
-          onKeyDown=${(e) => { if (e.key === 'Enter') e.target.blur(); }} />`}
+        ${!canEdit ? html`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g, i).toUpperCase()}</div>` : html`<button class="nameIn nameBtn" aria-label="Edit player name" style=${tint ? { borderColor: tint } : null} onClick=${() => openName(i)}>${s.name || html`<span style="opacity:0.45">Player Name</span>`}</button>`}
       </div>
       <div style=${`position:absolute;top:${compact ? 72 : 102}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x) => html`<div class="detLine"><b>${x.label}</b><span> ${x.text}</span></div>`)}
+        ${canEdit && cmdr && !s.cmdrs.length && !det.length && html`<button class="addCmdr" style="pointer-events:auto" onClick=${() => set({ cmdrPick: i })}>+ COMMANDER</button>`}
       </div>
       ${canEdit && html`<button class="lifeZone" aria-label="Lose one life" style="left:0;padding:0 0 0 38px;text-align:left" onClick=${() => d({ type: 'life', d: -1 })}>−</button>
       <button class="lifeZone" aria-label="Gain one life" style="right:0;padding:0 38px 0 0;text-align:right" onClick=${() => d({ type: 'life', d: 1 })}>+</button>`}
@@ -539,16 +599,72 @@ function Table() {
   const n = g.seats.length;
   const timerOn = g.settings.timerOn;
   const vp = useViewport();
+  const { drag, handlers } = useSeatDrag(n);
   return html`<${Stage} turnPortrait minRatio=${1.25} render=${(W, H) => {
     const quads = quadsFor(n, W, H);
-    return html`<div class="tbl" style=${`position:relative;width:${W}px;height:${H}px;overflow:hidden`}>
-    ${quads.map((q, i) => html`<${Seat} key=${i} g=${g} i=${i} q=${q} canEdit=${true} showActive=${TURNS && n > 1 && g.active === i && !MTG.isDead(g, i)} onMenu=${setMenu} />`)}
+    return html`<div class="tbl dragTbl" ...${handlers} style=${`position:relative;width:${W}px;height:${H}px;overflow:hidden`}>
+    ${quads.map((q, i) => html`<${Seat} key=${i} g=${g} i=${i} q=${q} canEdit=${true} mark=${!drag ? '' : drag.from === i ? 'dragFrom' : drag.over === i ? 'dragOver' : ''} showActive=${TURNS && n > 1 && g.active === i && !MTG.isDead(g, i)} onMenu=${setMenu} />`)}
     ${TURNS && n > 1 && html`<${EndTurn} g=${g} x=${W / 2} y=${H / 2} enabled=${true} />`}
     ${TURNS && n === 1 && timerOn && html`<${SoloClock} g=${g} />`}
     ${PREVIEW && html`<${PreviewBar} />`}
   </div>`;
   }} />
+  ${drag && html`<div class="sitBanner">DROP ON ANOTHER SEAT TO SWAP PLACES</div>
+    <div class="dragGhost" style=${`left:${drag.x}px;top:${drag.y}px`}>${MTG.seatLabel(g, drag.from).toUpperCase()}</div>`}
   ${menu >= 0 && html`<${Menu} g=${g} i=${menu} rot=${vp.h > vp.w ? 0 : seatRot(n, menu)} isHost=${true} onClose=${() => setMenu(-1)} />`}`;
+}
+// Hold a seat for half a second, then drag it onto another seat: the two players swap places
+// (life, commanders, counters and damage all travel with them).
+function useSeatDrag(n) {
+  const [drag, setDrag] = useState(null); // { from, over, x, y }
+  const press = useRef(null);
+  const seatAt = (x, y) => {
+    const els = document.elementsFromPoint ? document.elementsFromPoint(x, y) : [];
+    for (let k = 0; k < els.length; k++) {
+      const el = els[k].closest ? els[k].closest('[data-seat]') : null;
+      if (el) return Number(el.getAttribute('data-seat'));
+    }
+    return -1;
+  };
+  const clear = () => { const p = press.current; if (p) clearTimeout(p.t); press.current = null; setDrag(null); };
+  useEffect(() => clear, []);
+  const handlers = n < 2 ? {} : {
+    onPointerDown: (e) => {
+      if (e.button || press.current) return;
+      const i = seatAt(e.clientX, e.clientY);
+      if (i < 0) return;
+      const p = { id: e.pointerId, i, x: e.clientX, y: e.clientY, live: false };
+      p.t = setTimeout(() => {
+        p.live = true;
+        try { if (navigator.vibrate) navigator.vibrate(15); } catch {}
+        setDrag({ from: i, over: i, x: p.x, y: p.y });
+      }, 500);
+      press.current = p;
+    },
+    onPointerMove: (e) => {
+      const p = press.current;
+      if (!p || e.pointerId !== p.id) return;
+      if (!p.live) { if (Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y) > 14) clear(); return; }
+      p.x = e.clientX; p.y = e.clientY;
+      setDrag({ from: p.i, over: seatAt(p.x, p.y), x: p.x, y: p.y });
+    },
+    onPointerUp: (e) => {
+      const p = press.current;
+      if (!p || e.pointerId !== p.id) return;
+      if (p.live) {
+        // the release must not also count as a tap on whatever is under the finger
+        const kill = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        addEventListener('click', kill, true);
+        setTimeout(() => removeEventListener('click', kill, true), 80);
+        const to = seatAt(e.clientX, e.clientY);
+        if (to >= 0 && to !== p.i) dispatch({ type: 'swap', seat: p.i, to });
+      }
+      clear();
+    },
+    onPointerCancel: clear,
+    onContextMenu: (e) => e.preventDefault(),
+  };
+  return { drag, handlers };
 }
 function SoloClock({ g }) {
   const rem = remaining(g, useNow());
@@ -697,6 +813,7 @@ function Menu({ g, i, rot, isHost, onClose, onView }) {
 
       ${tab === '' && html`
         <div class="col" style="align-items:flex-start;gap:8px;padding:8px 0 4px">
+          <div class="swatches" role="group" aria-label="Seat colour">${MTG.COLORS.map((c) => html`<button class=${'swatch' + ((s.color || MTG.COLORS[i % 8].key) === c.key ? ' on' : '') + (c.hex ? '' : ' none')} aria-label=${c.label} title=${c.label} style=${c.hex ? { background: c.hex } : null} onClick=${() => d({ type: 'color', key: c.key })}></button>`)}</div>
           ${items.map((it) => html`<button class="menuItem" onClick=${() => (it.fn ? it.fn() : goTab(it.t))}><span>${it.label}<${Chevron} /></span><span class="subGold">${it.summary}</span></button>`)}
         </div>
         <div class="col" style="gap:8px;padding-top:16px;margin-top:auto">
@@ -906,8 +1023,10 @@ const cardArt = (c) => {
   const iu = c.image_uris || (c.card_faces && c.card_faces[0] && c.card_faces[0].image_uris) || {};
   return { name: c.name, art: iu.art_crop || '', image: iu.normal || iu.large || '' };
 };
-function CmdrSearch({ onPick, onRemove }) {
+function CmdrSearch({ onPick, onRemove, autoFocus }) {
   const [q, setQ] = useState('');
+  const inRef = useRef(null);
+  useEffect(() => { if (autoFocus && inRef.current) { try { inRef.current.focus(); } catch {} } }, []);
   const [hits, setHits] = useState([]);
   const [state, setState] = useState('idle'); // idle | busy | done | none | offline
   useEffect(() => {
@@ -936,7 +1055,7 @@ function CmdrSearch({ onPick, onRemove }) {
   };
   const msg = { busy: 'SEARCHING SCRYFALL…', none: 'NO COMMANDERS MATCH', offline: PREVIEW ? "THIS PREVIEW CAN'T REACH SCRYFALL. THE LIVE APP SEARCHES IT AS YOU TYPE." : "CAN'T REACH SCRYFALL. USE ADDS THE NAME AS TYPED." }[state];
   return html`<div class="col" style="gap:12px;padding-top:16px">
-    <div style="display:flex;gap:12px"><input class="boxIn" type="text" aria-label="Commander name" placeholder="Search commanders" value=${q} onInput=${(e) => setQ(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') hits[0] ? onPick(hits[0]) : useTyped(); }} />
+    <div style="display:flex;gap:12px"><input class="boxIn" ref=${inRef} type="text" aria-label="Commander name" placeholder="Search commanders" autocomplete="off" autocorrect="off" spellcheck=${false} value=${q} onInput=${(e) => setQ(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') hits[0] ? onPick(hits[0]) : useTyped(); }} />
       <button class="smallBtn" disabled=${!q.trim()} onClick=${useTyped}>USE</button></div>
     ${msg && html`<div class="sub">${msg}</div>`}
     ${hits.map((h) => html`<button class="pickRow" style="justify-content:flex-start" onClick=${() => onPick(h)}>
@@ -1006,12 +1125,14 @@ function TvSeat({ g, i, q }) {
   });
   if (g.settings.commander && s.tax > 0) chips.push(html`<div class="chip"><em>TAX</em><b>${s.tax}</b></div>`);
   const narrowTop = !q.wide;
+  const tint = MTG.seatColor(g, i);
   return html`<div class=${'seat tvSeat' + (active ? ' active' : '') + (dead ? ' dead' : '')} style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`}>
     <div class="seatArt" style=${art ? { backgroundImage: `url("${art}")` } : null}></div>
     <div class="seatShade" aria-hidden="true"></div>
+    ${tint && html`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
     <div style=${`position:absolute;top:30px;${narrowTop ? 'left:44px;right:44px' : 'left:60px;width:520px'};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
-      <div class="pName">${MTG.seatLabel(g, i).toUpperCase()}</div>
+      <div class="pName" style=${tint ? { borderColor: tint } : null}>${MTG.seatLabel(g, i).toUpperCase()}</div>
       <div class="cmdName" style="max-width:100%">${s.cmdrs.map((c) => c.name).join(' · ')}</div>
     </div>
     <div style="position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;z-index:2">
@@ -1145,7 +1266,7 @@ function App() {
   else if (r.name === 'join') view = html`<${Join} initial=${r.arg} />`;
   else if (st.game && (st.role === 'local' || st.role === 'host')) view = html`<${Table} />`;
   else view = html`<${Setup} />`;
-  return html`${view}<div id="toast" class=${st.toast ? 'show' : ''} role="status">${st.toast}</div>`;
+  return html`${view}<${NameEditor} /><${CmdrPicker} /><div id="toast" class=${st.toast ? 'show' : ''} role="status">${st.toast}</div>`;
 }
 // a saved game reopens on the table
 if (S.game && (S.role === 'local' || S.role === 'host') && S.route.name === 'setup' && !location.hash) S.route = { name: 'game', arg: '' };

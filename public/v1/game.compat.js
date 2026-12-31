@@ -35,6 +35,18 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
     { key: "blessing", label: "CITY'S BLESSING", hint: "ASCEND" },
     { key: "ring", label: "RING-BEARER", hint: "THE RING TEMPTS YOU" }
   ];
+  const COLORS = [
+    { key: "red", label: "RED", hex: "#D8453A" },
+    { key: "blue", label: "BLUE", hex: "#3F7FD6" },
+    { key: "green", label: "GREEN", hex: "#3FA65A" },
+    { key: "gold", label: "GOLD", hex: "#C9A227" },
+    { key: "purple", label: "PURPLE", hex: "#8A5CD6" },
+    { key: "teal", label: "TEAL", hex: "#2FB3A6" },
+    { key: "orange", label: "ORANGE", hex: "#E07B2E" },
+    { key: "white", label: "WHITE", hex: "#E9E2CF" },
+    { key: "none", label: "NO COLOUR", hex: "" }
+  ];
+  const colorKey = (k) => COLORS.some((c) => c.key === k) ? k : "";
   const int = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.trunc(Number(n) || 0)));
   const str = (s, max) => String(s == null ? "" : s).trim().slice(0, max);
   function makeCode(rand = Math.random) {
@@ -52,9 +64,10 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       commander: s.commander !== false
     };
   }
-  function blankSeat(life) {
+  function blankSeat(life, color) {
     return {
       name: "",
+      color: color || "",
       life,
       cmd: {},
       ctr: {},
@@ -79,7 +92,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       locked: !!opts.locked,
       spectators: opts.spectators !== false,
       settings: s,
-      seats: Array.from({ length: s.players }, () => blankSeat(s.life)),
+      seats: Array.from({ length: s.players }, (_, k) => blankSeat(s.life, COLORS[k % 8].key)),
       monarch: -1,
       initiative: -1,
       active: 0,
@@ -146,6 +159,12 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       if (!isDead(g, j)) return { seat: j, extra: true };
     }
     return { seat: nextActive(g).seat, extra: false };
+  }
+  function seatColor(g, i) {
+    const s = g.seats[i];
+    if (!s) return "";
+    const c = COLORS.find((x) => x.key === (s.color || COLORS[i % 8].key));
+    return c ? c.hex : "";
   }
   const seatLabel = (g, i) => g.seats[i] && g.seats[i].name || "PLAYER " + (i + 1);
   function apply(g, a, now = Date.now()) {
@@ -220,6 +239,12 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         if (!needSeat()) return null;
         S.tax = int(S.tax + int(a.d, -20, 20), 0, 99);
         break;
+      case "color": {
+        const key = colorKey(a.key);
+        if (!needSeat() || !key || S.color === key) return null;
+        S.color = key;
+        break;
+      }
       case "name":
         if (!needSeat()) return null;
         S.name = str(a.name, 24);
@@ -305,7 +330,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         break;
       }
       case "reset":
-        next.seats = next.seats.map((s) => __spreadProps(__spreadValues({}, blankSeat(next.settings.life)), {
+        next.seats = next.seats.map((s) => __spreadProps(__spreadValues({}, blankSeat(next.settings.life, s.color)), {
           name: s.name,
           cmdrs: s.cmdrs,
           owner: s.owner,
@@ -354,6 +379,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       const names = (l) => Array.isArray(l) ? l.slice(0, 12).map((v) => str(v, 24)).filter(Boolean) : [];
       return __spreadProps(__spreadValues({}, b), {
         name: str(x.name, 24),
+        color: colorKey(x.color),
         life: int(x.life, 0, 999),
         cmd: nums(x.cmd, 99),
         ctr: nums(x.ctr, 999),
@@ -390,7 +416,9 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
     MAX_SEATS,
     COUNTERS,
     STATUSES,
+    COLORS,
     CODE_CHARS,
+    seatColor,
     makeCode,
     normSettings,
     newGame,
