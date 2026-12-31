@@ -212,7 +212,12 @@ function onServer(m) {
   if (m.t === 'state' && m.game) {
     if (typeof m.now === 'number') S.clockOffset = m.now - Date.now();
     if (S.role === 'local') return; // the tablet is the authority for local games
-    const patch = { game: m.game };
+    // keep this device's own taps that the server has not counted yet, so numbers never jump backwards
+    const cut = Date.now() - 4000;
+    pending = pending.filter((p) => p.n > (m.ack || 0) && p.at > cut);
+    let game = m.game;
+    for (const p of pending) game = MTG.apply(game, p.a) || game;
+    const patch = { game };
     if (typeof m.seat === 'number') patch.seat = m.seat;
     set(patch);
   } else if (m.t === 'tv' && m.id) {
@@ -233,17 +238,57 @@ function onServer(m) {
 }
 
 // ---------- game actions ----------
-function saveLocal() {
+// Saving and syncing are kept off the tap itself: a burst of taps writes storage once and sends the TV one update.
+let saveT = null, syncT = null;
+function saveNow() {
+  clearTimeout(saveT); saveT = null;
   if (S.role === 'local' || S.role === 'host') store.set('game', { game: S.game, role: S.role, hostToken: S.hostToken });
 }
+function saveLocal() { if (!saveT) saveT = setTimeout(saveNow, 300); }
+function syncSoon() { if (!syncT) syncT = setTimeout(() => { syncT = null; if (S.role === 'local' && S.hostToken && S.game) net.send({ t: 'sync', game: S.game }); }, 60); }
+addEventListener('pagehide', () => { if (saveT) saveNow(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && saveT) saveNow(); });
+
+// ---------- haptics ----------
+// A tick you can feel on every life change: one tick for a gain, two for a loss, stronger for bigger steps.
+// Android uses the vibration motor. iPhones have no vibration API, so a hidden switch control is toggled,
+// which makes iOS 17.4+ play its own tap.
+let hapticEl = null;
+function iosTick() {
+  try {
+    if (!hapticEl) {
+      hapticEl = document.createElement('label');
+      hapticEl.setAttribute('aria-hidden', 'true');
+      hapticEl.style.cssText = 'position:fixed;left:-99px;top:-99px;opacity:0;pointer-events:none';
+      const i = document.createElement('input');
+      i.type = 'checkbox'; i.setAttribute('switch', ''); i.tabIndex = -1;
+      hapticEl.appendChild(i);
+      document.body.appendChild(hapticEl);
+    }
+    hapticEl.click();
+  } catch {}
+}
+function buzz(d) {
+  if (!d || S.settings.haptics === false) return;
+  const big = Math.abs(d) >= 5;
+  try {
+    if (navigator.vibrate) { navigator.vibrate(d > 0 ? (big ? 34 : 14) : (big ? [26, 45, 26] : [12, 45, 12])); return; }
+  } catch {}
+  if (isIOS) { iosTick(); if (d < 0) setTimeout(iosTick, 70); }
+}
+
+let pending = [], actN = 0; // this device's taps the server has not confirmed yet
 function dispatch(a) {
   if (!S.game || S.role === 'spectator' || S.role === 'tv') return;
   if (S.role === 'player' && S.seat < 0) return; // sit down first
   const next = MTG.apply(S.game, a);
   if (!next) return;
+  if (a.type === 'life') buzz(a.d);
+  else if (a.type === 'cmd') buzz(-a.d);
+  else if (a.type === 'tax') buzz(a.d > 0 ? 1 : -1);
   set({ game: next });
-  if (S.role === 'local') { saveLocal(); if (S.hostToken) net.send({ t: 'sync', game: next }); }
-  else { net.send({ t: 'act', a }); if (S.role === 'host') saveLocal(); }
+  if (S.role === 'local') { saveLocal(); if (S.hostToken) syncSoon(); }
+  else { const n = ++actN; pending.push({ n, a, at: Date.now() }); net.send({ t: 'act', a, n }); if (S.role === 'host') saveLocal(); }
 }
 function startLocal() {
   const game = MTG.newGame(S.settings, { mode: 'local' });

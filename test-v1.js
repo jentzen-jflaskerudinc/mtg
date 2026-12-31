@@ -246,6 +246,18 @@ function client() {
   const unfr = await post('friend/remove', { name: acctN2 }, acctIn.token);
   check('a friend can be removed', unfr.player.friends.length === 0);
 
+  // ---- acknowledged actions (smooth taps on phones) ----
+  const ackHost = await client();
+  ackHost.send({ t: 'create', mode: 'hosted', game: MTG.newGame({ players: 2 }, { mode: 'hosted' }) });
+  await sleep(120);
+  ackHost.send({ t: 'act', a: { type: 'life', seat: 0, d: -1 }, n: 1 });
+  ackHost.send({ t: 'act', a: { type: 'life', seat: 0, d: -1 }, n: 2 });
+  await sleep(150);
+  check('the server says which of a device\'s taps it has counted', ackHost.last('state').ack === 2 && ackHost.game.seats[0].life === 38);
+  ackHost.send({ t: 'act', a: { type: 'nonsense' }, n: 3 });
+  await sleep(120);
+  check('a refused action is still acknowledged', ackHost.last('state').ack === 3 && ackHost.game.seats[0].life === 38);
+
   // ---- rules questions ----
   const askOn = await (await fetch(API + 'ask')).json();
   const asked = await post('ask', { question: 'x' });

@@ -653,7 +653,11 @@
     if (m2.t === "state" && m2.game) {
       if (typeof m2.now === "number") S2.clockOffset = m2.now - Date.now();
       if (S2.role === "local") return;
-      const patch = { game: m2.game };
+      const cut = Date.now() - 4e3;
+      pending = pending.filter((p2) => p2.n > (m2.ack || 0) && p2.at > cut);
+      let game = m2.game;
+      for (const p2 of pending) game = MTG.apply(game, p2.a) || game;
+      const patch = { game };
       if (typeof m2.seat === "number") patch.seat = m2.seat;
       set(patch);
     } else if (m2.t === "tv" && m2.id) {
@@ -672,20 +676,79 @@
       leaveGame();
     }
   }
-  function saveLocal() {
+  var saveT = null;
+  var syncT = null;
+  function saveNow() {
+    clearTimeout(saveT);
+    saveT = null;
     if (S2.role === "local" || S2.role === "host") store.set("game", { game: S2.game, role: S2.role, hostToken: S2.hostToken });
   }
+  function saveLocal() {
+    if (!saveT) saveT = setTimeout(saveNow, 300);
+  }
+  function syncSoon() {
+    if (!syncT) syncT = setTimeout(() => {
+      syncT = null;
+      if (S2.role === "local" && S2.hostToken && S2.game) net.send({ t: "sync", game: S2.game });
+    }, 60);
+  }
+  addEventListener("pagehide", () => {
+    if (saveT) saveNow();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && saveT) saveNow();
+  });
+  var hapticEl = null;
+  function iosTick() {
+    try {
+      if (!hapticEl) {
+        hapticEl = document.createElement("label");
+        hapticEl.setAttribute("aria-hidden", "true");
+        hapticEl.style.cssText = "position:fixed;left:-99px;top:-99px;opacity:0;pointer-events:none";
+        const i2 = document.createElement("input");
+        i2.type = "checkbox";
+        i2.setAttribute("switch", "");
+        i2.tabIndex = -1;
+        hapticEl.appendChild(i2);
+        document.body.appendChild(hapticEl);
+      }
+      hapticEl.click();
+    } catch (e2) {
+    }
+  }
+  function buzz(d2) {
+    if (!d2 || S2.settings.haptics === false) return;
+    const big = Math.abs(d2) >= 5;
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate(d2 > 0 ? big ? 34 : 14 : big ? [26, 45, 26] : [12, 45, 12]);
+        return;
+      }
+    } catch (e2) {
+    }
+    if (isIOS) {
+      iosTick();
+      if (d2 < 0) setTimeout(iosTick, 70);
+    }
+  }
+  var pending = [];
+  var actN = 0;
   function dispatch(a2) {
     if (!S2.game || S2.role === "spectator" || S2.role === "tv") return;
     if (S2.role === "player" && S2.seat < 0) return;
     const next = MTG.apply(S2.game, a2);
     if (!next) return;
+    if (a2.type === "life") buzz(a2.d);
+    else if (a2.type === "cmd") buzz(-a2.d);
+    else if (a2.type === "tax") buzz(a2.d > 0 ? 1 : -1);
     set({ game: next });
     if (S2.role === "local") {
       saveLocal();
-      if (S2.hostToken) net.send({ t: "sync", game: next });
+      if (S2.hostToken) syncSoon();
     } else {
-      net.send({ t: "act", a: a2 });
+      const n2 = ++actN;
+      pending.push({ n: n2, a: a2, at: Date.now() });
+      net.send({ t: "act", a: a2, n: n2 });
       if (S2.role === "host") saveLocal();
     }
   }

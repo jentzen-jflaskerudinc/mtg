@@ -42,7 +42,7 @@ function attachV1(server, accounts) {
 
   function broadcast(room) {
     const g = view(room);
-    for (const c of room.clients) send(c, { t: 'state', game: g, seat: c.role === 'player' ? c.seat : undefined, now: now() });
+    for (const c of room.clients) send(c, { t: 'state', game: g, seat: c.role === 'player' ? c.seat : undefined, now: now(), ack: c.ackN || 0 });
   }
 
   function freeCode(wanted) {
@@ -231,9 +231,13 @@ function attachV1(server, accounts) {
       }
       case 'act': {
         const a = m.a;
-        if (!a || typeof a !== 'object' || !canAct(ws, a)) return;
+        // ack: the last action of this client the server has seen. Clients show their own taps at once and
+        // use this to know which of them the state already includes.
+        if (Number.isInteger(m.n) && m.n > (ws.ackN || 0)) ws.ackN = m.n;
+        const refuse = () => { if (ws.room) send(ws, { t: 'state', game: view(ws.room), seat: ws.role === 'player' ? ws.seat : undefined, now: now(), ack: ws.ackN || 0 }); };
+        if (!a || typeof a !== 'object' || !canAct(ws, a)) return refuse();
         const next = MTG.apply(ws.room.game, a, now());
-        if (!next) return;
+        if (!next) return refuse();
         // engine never touches ownership; keep the server's copy authoritative
         if (a.type === 'swap') {
           // the host moved two chairs: each player keeps their own seat, so ownership travels with it
