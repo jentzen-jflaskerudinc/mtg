@@ -156,6 +156,131 @@ function client() {
   await sleep(80);
   check("phones can't take seats in a local game", ph.last('error'));
 
+  // ---- paired TV ----
+  const set1 = await client();
+  set1.send({ t: 'tv' });
+  await sleep(80);
+  const reg = set1.last('tv');
+  check('TV page gets a 4-character TV code', reg && /^[A-Z0-9]{4}$/.test(reg.id) && reg.secret);
+  const tablet = await client();
+  tablet.send({ t: 'cast', tv: reg.id });
+  await sleep(80);
+  check("can't send to a TV without a game", tablet.last('cast') && tablet.last('cast').ok === false);
+  tablet.send({ t: 'create', mode: 'hosted', game: MTG.newGame({ players: 2 }, { mode: 'hosted' }), password: 'secret' });
+  await sleep(100);
+  tablet.send({ t: 'cast', tv: 'ZZZ9' });
+  await sleep(80);
+  check('sending to an unknown TV fails', tablet.last('cast').ok === false);
+  tablet.send({ t: 'cast', tv: reg.id });
+  await sleep(100);
+  check('paired TV is sent the game, password or not', tablet.last('cast').ok === true && set1.last('show') && set1.last('show').game.code === tablet.last('created').code);
+  tablet.send({ t: 'act', a: { type: 'life', seat: 0, d: -7 } });
+  await sleep(100);
+  check('TV follows the game it was sent', set1.game.seats[0].life === 33);
+  set1.send({ t: 'act', a: { type: 'life', seat: 0, d: -7 } });
+  await sleep(80);
+  check("TV can't change the game", tablet.game.seats[0].life === 33);
+  set1.ws.close();
+  await sleep(80);
+  const set2 = await client();
+  set2.send({ t: 'tv', id: reg.id, secret: reg.secret });
+  await sleep(100);
+  check('TV keeps its code and its game after a reload', set2.last('tv').id === reg.id && set2.last('show') && set2.last('show').game.seats[0].life === 33);
+  const thief = await client();
+  thief.send({ t: 'tv', id: reg.id, secret: 'not-the-right-secret-at-all' });
+  await sleep(80);
+  check("another device can't take over a TV code", thief.last('tv') && thief.last('tv').id !== reg.id);
+  tablet.send({ t: 'cast', tv: reg.id, stop: true });
+  await sleep(80);
+  check('host can take the game off the TV', !!set2.last('kicked'));
+
+  // ---- player accounts ----
+  const API = 'http://localhost:3000/v1/api/';
+  const post = async (path, body, token) => {
+    const r = await fetch(API + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(body) });
+    return { status: r.status, ...(await r.json()) };
+  };
+  const acctN = 'Test ' + Math.random().toString(36).slice(2, 8), acctN2 = acctN + ' B';
+  const acct1 = await post('register', { name: acctN, pin: '4821' });
+  check('a player can create an account', acct1.status === 200 && acct1.token && acct1.player.stats.games === 0);
+  check("a name can't be registered twice", (await post('register', { name: acctN.toUpperCase(), pin: '9999' })).status === 409);
+  check('a short PIN is refused', (await post('register', { name: acctN + 'x', pin: '12' })).status === 400);
+  check('the wrong PIN is refused', (await post('login', { name: acctN, pin: '0000' })).status === 401);
+  const acctIn = await post('login', { name: acctN.toLowerCase(), pin: '4821' });
+  check('the right PIN signs in', acctIn.status === 200 && acctIn.token);
+  const acctKept = await post('commander', { cmdr: { name: 'Atraxa, Praetors\' Voice', art: 'https://example.com/a.jpg' } }, acctIn.token);
+  check('a commander is remembered', acctKept.status === 200 && acctKept.player.commanders[0].name.startsWith('Atraxa'));
+  check('saving a commander needs a sign-in', (await post('commander', { cmdr: { name: 'X' } })).status === 401);
+  const acct2 = await post('register', { name: acctN2, pin: '7733' });
+  const acctN2Token = () => acct2.token;
+  const recC = await client();
+  let recG = MTG.newGame({ players: 3 }, { mode: 'local' });
+  recG = MTG.apply(recG, { type: 'name', seat: 0, name: acctN, acct: acctN.toLowerCase() });
+  recG = MTG.apply(recG, { type: 'name', seat: 1, name: acctN2, acct: acctN2.toLowerCase() });
+  recG = MTG.apply(recG, { type: 'addCmdr', seat: 0, cmdr: { name: 'Atraxa, Praetors\' Voice' } });
+  recG = MTG.apply(recG, { type: 'life', seat: 1, d: -40 });
+  recG = MTG.apply(recG, { type: 'life', seat: 2, d: -40 });
+  recC.send({ t: 'create', mode: 'local', game: recG });
+  await sleep(120);
+  recC.send({ t: 'record', winner: 0 });
+  await sleep(250);
+  check('a finished game is saved to the signed-in players', recC.last('recorded') && recC.last('recorded').ok && recC.last('recorded').players === 2);
+  recC.send({ t: 'record', winner: 0 });
+  await sleep(150);
+  check("the same game can't be saved twice", recC.last('recorded').ok === false);
+  const acctMe = await (await fetch(API + 'me', { headers: { Authorization: 'Bearer ' + acctIn.token } })).json();
+  check('the winner gets the win, on the commander too', acctMe.player.stats.games === 1 && acctMe.player.stats.wins === 1 && acctMe.player.commanders[0].wins === 1);
+  const acctMe2 = await (await fetch(API + 'me', { headers: { Authorization: 'Bearer ' + acct2.token } })).json();
+  check('the loser gets the game without a win', acctMe2.player.stats.games === 1 && acctMe2.player.stats.wins === 0);
+
+  // ---- profiles: icon, history, friends ----
+  const iconSet = await post('icon', { icon: '🐉' }, acctIn.token);
+  check('a player can choose an icon', iconSet.status === 200 && iconSet.player.icon === '🐉');
+  check('game history records how long the game ran', acctMe.player.history[0].mins >= 1);
+  check('game history lists who was at the table', acctMe.player.history[0].won === true && acctMe.player.history[0].table.length === 3);
+  check('people you played with are suggested as friends', acctMe.player.playedWith.length === 1 && acctMe.player.playedWith[0].name === acctN2);
+  const fr = await post('friend', { name: acctN2 }, acctIn.token);
+  check('a friend can be added by name', fr.status === 200 && fr.player.friends.length === 1 && fr.player.friends[0].mutual === false && fr.player.playedWith.length === 0);
+  check('an unknown friend name is refused', (await post('friend', { name: 'nobody ' + acctN }, acctIn.token)).status === 404);
+  const frBack = await post('friend', { name: acctN }, acctN2Token());
+  check('friends who add each other are marked mutual', frBack.player.friends[0].mutual === true && frBack.player.friends[0].icon === '🐉');
+  const unfr = await post('friend/remove', { name: acctN2 }, acctIn.token);
+  check('a friend can be removed', unfr.player.friends.length === 0);
+
+  // ---- acknowledged actions (smooth taps on phones) ----
+  const ackHost = await client();
+  ackHost.send({ t: 'create', mode: 'hosted', game: MTG.newGame({ players: 2 }, { mode: 'hosted' }) });
+  await sleep(120);
+  ackHost.send({ t: 'act', a: { type: 'life', seat: 0, d: -1 }, n: 1 });
+  ackHost.send({ t: 'act', a: { type: 'life', seat: 0, d: -1 }, n: 2 });
+  await sleep(150);
+  check('the server says which of a device\'s taps it has counted', ackHost.last('state').ack === 2 && ackHost.game.seats[0].life === 38);
+  ackHost.send({ t: 'act', a: { type: 'nonsense' }, n: 3 });
+  await sleep(120);
+  check('a refused action is still acknowledged', ackHost.last('state').ack === 3 && ackHost.game.seats[0].life === 38);
+
+  // ---- installable app and auto-update ----
+  const BASE = API.replace('/v1/api/', '');
+  const ver = await (await fetch(API + 'version')).json();
+  const page = await (await fetch(BASE + '/v1/')).text();
+  check('the page carries the build the server reports', /^[0-9a-f]{12}$/.test(ver.build) && page.includes('name="build" content="' + ver.build + '"'));
+  const tvPage = await (await fetch(BASE + '/v1/tv')).text();
+  check('the TV page carries the build too', tvPage.includes('content="' + ver.build + '"'));
+  const man = await (await fetch(BASE + '/v1/manifest.json')).json();
+  check('the manifest is installable (name, start, standalone display, 192 and 512 icons)', man.name && man.start_url === '/v1/' && man.scope === '/v1/' && ['fullscreen', 'standalone'].includes(man.display) && ['192x192', '512x512'].every((z) => man.icons.some((i) => i.sizes === z && i.purpose === 'any')));
+  const swRes = await fetch(BASE + '/v1/sw.js');
+  check('the service worker is served fresh', swRes.ok && /no-cache/.test(swRes.headers.get('cache-control') || ''));
+
+  // ---- Google sign-in ----
+  const cfg = await (await fetch(API + 'config')).json();
+  const gTry = await post('google', { credential: 'x'.repeat(200) });
+  check('a made-up Google sign-in is refused, or Google is off without a client id', cfg.googleClientId ? gTry.status === 401 : gTry.status === 503);
+
+  // ---- rules questions ----
+  const askOn = await (await fetch(API + 'ask')).json();
+  const asked = await post('ask', { question: 'x' });
+  check('an empty question is refused, or questions are off without a key', askOn.on ? asked.status === 400 : asked.status === 503);
+
   console.log(`\n${pass}/${pass + fail} passed`);
   process.exit(fail ? 1 : 0);
 })();

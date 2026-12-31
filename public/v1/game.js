@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.MTG = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
-  const MAX_SEATS = 4;
+  const MAX_SEATS = 6;
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
   const COUNTERS = [
@@ -21,6 +21,31 @@
     { key: 'blessing', label: "CITY'S BLESSING", hint: 'ASCEND' },
     { key: 'ring', label: 'RING-BEARER', hint: 'THE RING TEMPTS YOU' },
   ];
+
+  // seat colours: Magic's five mana colours plus colourless, dealt out in seat order; any player can change theirs
+  const COLORS = [
+    { key: 'W', label: 'WHITE', hex: '#E9E3C4' },
+    { key: 'U', label: 'BLUE', hex: '#0E68AB' },
+    { key: 'B', label: 'BLACK', hex: '#5A4A66' },
+    { key: 'R', label: 'RED', hex: '#D3202A' },
+    { key: 'G', label: 'GREEN', hex: '#00733E' },
+    { key: 'C', label: 'COLOURLESS', hex: '#9C9A96' },
+    { key: 'none', label: 'NO COLOUR', hex: '' },
+  ];
+  const colorKey = (k) => (COLORS.some((c) => c.key === k) ? k : '');
+
+  // where people sit: how many seats on the top, bottom, left and right edges of the table.
+  // Seats run clockwise from the bottom-left one: up the left side, along the top, down the right, back along the bottom.
+  const PLANS = { 1: [0, 1, 0, 0], 2: [1, 1, 0, 0], 3: [2, 1, 0, 0], 4: [2, 2, 0, 0], 5: [3, 2, 0, 0], 6: [3, 3, 0, 0] };
+  function defaultPlan(n) { const p = PLANS[n] || PLANS[4]; return { t: p[0], b: p[1], l: p[2], r: p[3] }; }
+  function normPlan(p, n) {
+    if (!p || typeof p !== 'object') return null;
+    const v = (x, hi) => (Number.isInteger(x) && x >= 0 && x <= hi ? x : -1);
+    const q = { t: v(p.t, 3), b: v(p.b, 3), l: v(p.l, 2), r: v(p.r, 2) };
+    if (q.t < 0 || q.b < 0 || q.l < 0 || q.r < 0 || q.t + q.b + q.l + q.r !== n) return null;
+    return q;
+  }
+  const planOf = (g) => normPlan(g.plan, g.seats.length) || defaultPlan(g.seats.length);
 
   const int = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.trunc(Number(n) || 0)));
   const str = (s, max) => String(s == null ? '' : s).trim().slice(0, max);
@@ -41,9 +66,9 @@
     };
   }
 
-  function blankSeat(life) {
+  function blankSeat(life, color) {
     return {
-      name: '', life, cmd: {}, ctr: {}, shown: {}, custom: [], customStatus: [], flags: {},
+      name: '', acct: '', icon: '', color: color || '', life, cmd: {}, ctr: {}, shown: {}, custom: [], customStatus: [], flags: {},
       tax: 0, cmdrs: [], out: false, owner: null, connected: false,
     };
   }
@@ -58,7 +83,8 @@
       locked: !!opts.locked,
       spectators: opts.spectators !== false,
       settings: s,
-      seats: Array.from({ length: s.players }, () => blankSeat(s.life)),
+      plan: defaultPlan(s.players),
+      seats: Array.from({ length: s.players }, (_, k) => blankSeat(s.life, COLORS[k % 6].key)),
       monarch: -1,
       initiative: -1,
       active: 0,
@@ -123,6 +149,13 @@
     const stack = (g.extra || []).slice();
     while (stack.length) { const j = stack.pop(); if (!isDead(g, j)) return { seat: j, extra: true }; }
     return { seat: nextActive(g).seat, extra: false };
+  }
+  // a seat's colour as a hex string ('' = none); games saved before colours fall back to seat order
+  function seatColor(g, i) {
+    const s = g.seats[i];
+    if (!s) return '';
+    const c = COLORS.find((x) => x.key === (colorKey(s.color) || COLORS[i % 6].key));
+    return c ? c.hex : '';
   }
   const seatLabel = (g, i) => (g.seats[i] && g.seats[i].name) || 'PLAYER ' + (i + 1);
 
@@ -195,9 +228,17 @@
         if (!needSeat()) return null;
         S.tax = int(S.tax + int(a.d, -20, 20), 0, 99);
         break;
+      case 'color': {
+        const key = colorKey(a.key);
+        if (!needSeat() || !key || S.color === key) return null;
+        S.color = key;
+        break;
+      }
       case 'name':
         if (!needSeat()) return null;
         S.name = str(a.name, 24);
+        S.acct = str(a.acct, 24).toLowerCase(); // the signed-in player this seat belongs to; typing a plain name clears it
+        S.icon = S.acct ? str(a.icon, 16) : '';
         break;
       case 'addCmdr': {
         if (!needSeat() || S.cmdrs.length >= 2) return null;
@@ -270,9 +311,31 @@
         next.extra = (next.extra || []).map(map);
         break;
       }
+      case 'arrange': {
+        // re-seat the table: order[k] = the old seat that now sits in place k, plus how many seats each edge has
+        const order = a.order, plan = normPlan(a.plan, n);
+        if (!plan || !Array.isArray(order) || order.length !== n) return null;
+        if (order.some((k) => !Number.isInteger(k) || k < 0 || k >= n) || new Set(order).size !== n) return null;
+        const cur = planOf(g);
+        if (order.every((v, k) => v === k) && ['t', 'b', 'l', 'r'].every((k) => cur[k] === plan[k])) return null;
+        const inv = [];
+        order.forEach((old, k) => { inv[old] = k; });
+        next.seats = order.map((old) => next.seats[old]);
+        next.seats.forEach((st) => {
+          const c = {};
+          for (const k of Object.keys(st.cmd)) c[inv[Number(k)]] = st.cmd[k];
+          st.cmd = c;
+        });
+        if (next.monarch >= 0) next.monarch = inv[next.monarch];
+        if (next.initiative >= 0) next.initiative = inv[next.initiative];
+        next.active = inv[next.active];
+        next.extra = (next.extra || []).map((k) => inv[k]);
+        next.plan = plan;
+        break;
+      }
       case 'reset':
         next.seats = next.seats.map((s) => ({
-          ...blankSeat(next.settings.life), name: s.name, cmdrs: s.cmdrs, owner: s.owner, connected: s.connected,
+          ...blankSeat(next.settings.life, s.color), name: s.name, acct: s.acct || '', icon: s.icon || '', cmdrs: s.cmdrs, owner: s.owner, connected: s.connected,
           custom: s.custom, customStatus: s.customStatus,
         }));
         next.monarch = -1;
@@ -317,6 +380,9 @@
       return {
         ...b,
         name: str(x.name, 24),
+        acct: str(x.acct, 24).toLowerCase(),
+        icon: str(x.icon, 16),
+        color: colorKey(x.color),
         life: int(x.life, 0, 999),
         cmd: nums(x.cmd, 99),
         ctr: nums(x.ctr, 999),
@@ -338,6 +404,7 @@
       locked: false,
       spectators: true,
       settings: { ...s, players: seats.length },
+      plan: normPlan(g.plan, seats.length) || defaultPlan(seats.length),
       seats,
       monarch: seatIdx(g.monarch),
       initiative: seatIdx(g.initiative),
@@ -351,7 +418,7 @@
   }
 
   return {
-    MAX_SEATS, COUNTERS, STATUSES, CODE_CHARS,
+    MAX_SEATS, COUNTERS, STATUSES, COLORS, CODE_CHARS, seatColor, defaultPlan, normPlan, planOf,
     makeCode, normSettings, newGame, apply, sanitize,
     counterKinds, statusKinds, hasFlag, cmdMax, isDead, details, activeCount, nextActive, upNext, extraCount, seatLabel,
   };

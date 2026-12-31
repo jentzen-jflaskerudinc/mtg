@@ -368,6 +368,7 @@
   // public/v1/app.js
   var MTG = window.MTG;
   var PREVIEW = !!window.MTG_PREVIEW;
+  var TURNS = false;
   var IS_TV = !!window.MTG_TV;
   var store = {
     get(k2, d2) {
@@ -408,8 +409,30 @@
     conn: false,
     clockOffset: 0,
     toast: "",
-    tvMirror: false
+    tvMirror: false,
     // preview: show the TV view of the local game
+    nameEdit: -1,
+    // seat whose name is being typed in the name editor
+    cmdrPick: -1,
+    // seat picking a commander from the quick search
+    accounts: store.get("accounts", []),
+    // players signed in on this device: [{ key, name, token }]
+    profiles: {},
+    // their saved commanders and records, by account key
+    ask: false,
+    // the rules-question panel is open
+    googleId: "",
+    // set when the server has Google sign-in switched on
+    askOn: false,
+    // the server has an API key, so the ask button is shown
+    savedGame: 0,
+    // startedAt of the game already saved to player records
+    tvId: "",
+    // on the TV page: this TV's own code
+    cast: false,
+    // on the TV page: the game on screen was sent here by a tablet
+    pairedTv: store.get("pairedTv", "")
+    // on the tablet: the TV this device sends games to
   };
   var subs = /* @__PURE__ */ new Set();
   var set = (patch) => {
@@ -514,8 +537,9 @@
     },
     // after a reconnect, re-attach to whatever game this device is part of
     rejoin() {
+      if (wantsTv()) tvRegister();
       const g2 = S2.game;
-      if (!g2 || !g2.code) return;
+      if (!g2 || !g2.code || S2.cast) return;
       if ((S2.role === "host" || S2.role === "local") && S2.hostToken) {
         this.ws.send(JSON.stringify({ t: "host", code: g2.code, hostToken: S2.hostToken }));
         if (S2.role === "local") this.ws.send(JSON.stringify({ t: "sync", game: g2 }));
@@ -524,6 +548,147 @@
       }
     }
   };
+  async function api(path, body, token) {
+    if (PREVIEW) return { error: "ACCOUNTS WORK ON THE LIVE APP" };
+    try {
+      const headers = {};
+      if (body) headers["Content-Type"] = "application/json";
+      if (token) headers.Authorization = "Bearer " + token;
+      const r2 = await fetch("/v1/api/" + path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : void 0 });
+      let j2 = {};
+      try {
+        j2 = await r2.json();
+      } catch (e2) {
+      }
+      return r2.ok ? j2 : { error: j2.error || "Could not reach the server", status: r2.status };
+    } catch (e2) {
+      return { error: "Can't reach the server" };
+    }
+  }
+  var acctOf = (key) => S2.accounts.find((a2) => a2.key === key);
+  function keepAccount(player, token) {
+    const accounts = S2.accounts.filter((a2) => a2.key !== player.key).concat([{ key: player.key, name: player.name, token }]);
+    store.set("accounts", accounts);
+    set({ accounts, profiles: __spreadProps(__spreadValues({}, S2.profiles), { [player.key]: player }) });
+  }
+  function dropAccount(key) {
+    const accounts = S2.accounts.filter((a2) => a2.key !== key);
+    store.set("accounts", accounts);
+    set({ accounts });
+  }
+  async function signIn(name, pin, create) {
+    const r2 = await api(create ? "register" : "login", { name, pin });
+    if (r2.error || !r2.player) return String(r2.error || "COULD NOT SIGN IN").toUpperCase();
+    keepAccount(r2.player, r2.token);
+    return "";
+  }
+  async function refreshProfile(key) {
+    const a2 = acctOf(key);
+    if (!a2) return;
+    const r2 = await api("me", null, a2.token);
+    if (r2.player) set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [key]: r2.player }) });
+  }
+  function forgetAccount(key) {
+    const a2 = acctOf(key);
+    if (a2) api("logout", {}, a2.token);
+    dropAccount(key);
+  }
+  function seatAs(i2, key) {
+    const a2 = acctOf(key);
+    if (!a2) return;
+    dispatch({ type: "name", seat: i2, name: a2.name, acct: key, icon: S2.profiles[key] && S2.profiles[key].icon || "" });
+    refreshProfile(key);
+  }
+  function saveCommander(i2, c2) {
+    const seat = S2.game && S2.game.seats[i2];
+    const a2 = seat && seat.acct ? acctOf(seat.acct) : null;
+    if (!a2 || !c2 || !c2.name) return;
+    api("commander", { cmdr: { name: c2.name, art: c2.art || "", image: c2.image || "" } }, a2.token).then((r2) => {
+      if (r2.player) set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [a2.key]: r2.player }) });
+    });
+  }
+  async function accountPost(key, path, body) {
+    const a2 = acctOf(key);
+    if (!a2) return "SIGN IN AGAIN";
+    const r2 = await api(path, body, a2.token);
+    if (r2.player) {
+      set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [key]: r2.player }) });
+      return "";
+    }
+    return String(r2.error || "COULD NOT SAVE").toUpperCase();
+  }
+  var gsiLoading = null;
+  function loadGsi() {
+    if (!gsiLoading) gsiLoading = new Promise((res) => {
+      const el = document.createElement("script");
+      el.src = "https://accounts.google.com/gsi/client";
+      el.async = true;
+      el.onload = () => res(true);
+      el.onerror = () => {
+        gsiLoading = null;
+        res(false);
+      };
+      document.head.appendChild(el);
+    });
+    return gsiLoading;
+  }
+  if (!PREVIEW && !IS_TV) api("config").then((r2) => {
+    if (r2 && r2.googleClientId) set({ googleId: r2.googleClientId });
+  });
+  function GoogleButton({ onDone, onError }) {
+    const st = useStore();
+    const ref = Q(null);
+    J(() => {
+      if (!st.googleId) return;
+      let live = true;
+      loadGsi().then((ok) => {
+        if (!live || !ok || !ref.current || !window.google || !google.accounts) return;
+        google.accounts.id.initialize({
+          client_id: st.googleId,
+          callback: async (resp) => {
+            const r2 = await api("google", { credential: resp.credential });
+            if (r2.player) {
+              keepAccount(r2.player, r2.token);
+              if (onDone) onDone(r2.player.key);
+            } else if (onError) onError(String(r2.error || "COULD NOT SIGN IN").toUpperCase());
+          }
+        });
+        google.accounts.id.renderButton(ref.current, { theme: "filled_black", size: "large", shape: "pill", text: "continue_with", width: 280 });
+      });
+      return () => {
+        live = false;
+      };
+    }, [st.googleId]);
+    if (!st.googleId) return null;
+    return fe`<div class="gBtn" ref=${ref}></div>`;
+  }
+  var ICONS = ["\u{1F409}", "\u2694\uFE0F", "\u{1F6E1}\uFE0F", "\u{1F480}", "\u{1F525}", "\u{1F332}", "\u{1F4A7}", "\u2600\uFE0F", "\u{1F319}", "\u2B50", "\u{1F451}", "\u{1F9D9}", "\u{1F9DD}", "\u{1F9DB}", "\u{1F9DF}", "\u{1F479}", "\u{1F608}", "\u{1F47B}", "\u{1F984}", "\u{1F43A}", "\u{1F985}", "\u{1F40D}", "\u{1F577}\uFE0F", "\u{1F987}", "\u{1F43B}", "\u{1F981}", "\u{1F419}", "\u{1F996}", "\u{1F344}", "\u26A1", "\u2744\uFE0F", "\u{1F30B}", "\u{1F48E}", "\u{1F5E1}\uFE0F", "\u{1F3F9}", "\u{1F52E}", "\u{1F4DC}", "\u{1F3B2}", "\u{1F0CF}", "\u{1F3C6}"];
+  if (!PREVIEW) S2.accounts.forEach((a2) => refreshProfile(a2.key));
+  var wantsTv = () => IS_TV || S2.route.name === "tv";
+  function tvRegister() {
+    const m2 = { t: "tv", id: store.get("tvId", ""), secret: store.get("tvSecret", "") };
+    if (net.ws && net.ws.readyState === 1) net.ws.send(JSON.stringify(m2));
+    else net.start();
+  }
+  async function castToTv(code) {
+    const tv = String(code || S2.pairedTv || "").toUpperCase();
+    if (tv.length !== 4) return "ENTER THE 4-CHARACTER TV CODE";
+    if (PREVIEW) return "TVS CONNECT ON THE LIVE APP";
+    if (!S2.game || !S2.game.code) return "CAN'T REACH THE SERVER";
+    const r2 = await net.ask({ t: "cast", tv }, ["cast"]);
+    if (r2.t !== "cast") return "CAN'T REACH THE SERVER";
+    if (!r2.ok) return /not on the TV page/i.test(r2.error || "") ? `TV ${tv} ISN'T ON THE TV PAGE` : String(r2.error || "COULD NOT REACH THE TV").toUpperCase();
+    if (tv !== S2.pairedTv) {
+      store.set("pairedTv", tv);
+      set({ pairedTv: tv });
+    }
+    return "";
+  }
+  function forgetTv() {
+    if (S2.pairedTv && S2.game && S2.game.code) net.send({ t: "cast", tv: S2.pairedTv, stop: true });
+    store.del("pairedTv");
+    set({ pairedTv: "" });
+  }
   function onServer(m2) {
     for (const w2 of net.waiters.slice()) {
       if (w2.types.includes(m2.t) || m2.t === "error") {
@@ -535,9 +700,20 @@
     if (m2.t === "state" && m2.game) {
       if (typeof m2.now === "number") S2.clockOffset = m2.now - Date.now();
       if (S2.role === "local") return;
-      const patch = { game: m2.game };
+      const cut = Date.now() - 4e3;
+      pending = pending.filter((p2) => p2.n > (m2.ack || 0) && p2.at > cut);
+      let game = m2.game;
+      for (const p2 of pending) game = MTG.apply(game, p2.a) || game;
+      const patch = { game };
       if (typeof m2.seat === "number") patch.seat = m2.seat;
       set(patch);
+    } else if (m2.t === "tv" && m2.id) {
+      store.set("tvId", m2.id);
+      store.set("tvSecret", m2.secret || "");
+      set({ tvId: m2.id });
+    } else if (m2.t === "show" && m2.game && wantsTv()) {
+      store.del("joined");
+      set({ game: m2.game, role: "tv", seat: -1, cast: true, clockOffset: (m2.now || Date.now()) - Date.now() });
     } else if (m2.t === "error" && m2.error) {
       toast(m2.error);
     } else if (m2.t === "sat" && typeof m2.seat === "number") {
@@ -547,20 +723,79 @@
       leaveGame();
     }
   }
-  function saveLocal() {
+  var saveT = null;
+  var syncT = null;
+  function saveNow() {
+    clearTimeout(saveT);
+    saveT = null;
     if (S2.role === "local" || S2.role === "host") store.set("game", { game: S2.game, role: S2.role, hostToken: S2.hostToken });
   }
+  function saveLocal() {
+    if (!saveT) saveT = setTimeout(saveNow, 300);
+  }
+  function syncSoon() {
+    if (!syncT) syncT = setTimeout(() => {
+      syncT = null;
+      if (S2.role === "local" && S2.hostToken && S2.game) net.send({ t: "sync", game: S2.game });
+    }, 60);
+  }
+  addEventListener("pagehide", () => {
+    if (saveT) saveNow();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && saveT) saveNow();
+  });
+  var hapticEl = null;
+  function iosTick() {
+    try {
+      if (!hapticEl) {
+        hapticEl = document.createElement("label");
+        hapticEl.setAttribute("aria-hidden", "true");
+        hapticEl.style.cssText = "position:fixed;left:-99px;top:-99px;opacity:0;pointer-events:none";
+        const i2 = document.createElement("input");
+        i2.type = "checkbox";
+        i2.setAttribute("switch", "");
+        i2.tabIndex = -1;
+        hapticEl.appendChild(i2);
+        document.body.appendChild(hapticEl);
+      }
+      hapticEl.click();
+    } catch (e2) {
+    }
+  }
+  function buzz(d2) {
+    if (!d2 || S2.settings.haptics === false) return;
+    const big = Math.abs(d2) >= 5;
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate(d2 > 0 ? big ? 34 : 14 : big ? [26, 45, 26] : [12, 45, 12]);
+        return;
+      }
+    } catch (e2) {
+    }
+    if (isIOS) {
+      iosTick();
+      if (d2 < 0) setTimeout(iosTick, 70);
+    }
+  }
+  var pending = [];
+  var actN = 0;
   function dispatch(a2) {
     if (!S2.game || S2.role === "spectator" || S2.role === "tv") return;
     if (S2.role === "player" && S2.seat < 0) return;
     const next = MTG.apply(S2.game, a2);
     if (!next) return;
+    if (a2.type === "life") buzz(a2.d);
+    else if (a2.type === "cmd") buzz(-a2.d);
+    else if (a2.type === "tax") buzz(a2.d > 0 ? 1 : -1);
     set({ game: next });
     if (S2.role === "local") {
       saveLocal();
-      if (S2.hostToken) net.send({ t: "sync", game: next });
+      if (S2.hostToken) syncSoon();
     } else {
-      net.send({ t: "act", a: a2 });
+      const n2 = ++actN;
+      pending.push({ n: n2, a: a2, at: Date.now() });
+      net.send({ t: "act", a: a2, n: n2 });
       if (S2.role === "host") saveLocal();
     }
   }
@@ -591,7 +826,7 @@
     if (r2.t !== "joined") return r2.error === "offline" || r2.error === "timeout" ? "CAN'T REACH THE SERVER" : String(r2.error || "COULD NOT JOIN").toUpperCase();
     store.set("pw." + code, password || "");
     store.set("joined", { code, as });
-    set({ game: r2.game, role: r2.role, seat: typeof r2.seat === "number" ? r2.seat : -1, clockOffset: (r2.now || Date.now()) - Date.now() });
+    set({ game: r2.game, role: r2.role, cast: false, seat: typeof r2.seat === "number" ? r2.seat : -1, clockOffset: (r2.now || Date.now()) - Date.now() });
     go(r2.role === "player" ? "game" : "watch");
     return "";
   }
@@ -600,7 +835,7 @@
     if (S2.role === "host" || S2.role === "local") net.send({ t: "end" });
     store.del("game");
     store.del("joined");
-    set({ game: null, role: null, seat: -1, hostToken: null, tvMirror: false });
+    set({ game: null, role: null, seat: -1, hostToken: null, tvMirror: false, cast: false });
     go(IS_TV ? "tv" : "setup");
   }
   (() => {
@@ -620,11 +855,17 @@
     const read = () => ({ w: window.visualViewport && window.visualViewport.width || innerWidth, h: window.visualViewport && window.visualViewport.height || innerHeight });
     const [v2, setV] = G(read);
     J(() => {
-      const f2 = () => setV(read());
+      const typing = () => S2.nameEdit >= 0 || S2.cmdrPick >= 0 || S2.ask || /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName || "");
+      const f2 = () => {
+        if (!typing()) setV(read());
+      };
+      const later = () => setTimeout(f2, 350);
+      addEventListener("focusout", later);
       addEventListener("resize", f2);
       addEventListener("orientationchange", () => setTimeout(f2, 250));
       if (window.visualViewport) window.visualViewport.addEventListener("resize", f2);
       return () => {
+        removeEventListener("focusout", later);
         removeEventListener("resize", f2);
         if (window.visualViewport) window.visualViewport.removeEventListener("resize", f2);
       };
@@ -691,6 +932,44 @@
   });
   if (!PREVIEW && "serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("/v1/sw.js", { scope: "/v1/" }).catch(() => {
   }));
+  var BUILD = (document.querySelector('meta[name="build"]') || {}).content || "";
+  var newBuild = "";
+  var lastTouch = Date.now();
+  function applyUpdate(now) {
+    if (!newBuild) return;
+    const el = document.activeElement;
+    if (el && /^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
+    if (!now && Date.now() - lastTouch < 2e4) return;
+    try {
+      if (sessionStorage.getItem("mtg1.updatedTo") === newBuild) return;
+      sessionStorage.setItem("mtg1.updatedTo", newBuild);
+    } catch (e2) {
+      return;
+    }
+    saveNow();
+    location.reload();
+  }
+  async function checkBuild(now) {
+    if (!BUILD) return;
+    try {
+      const r2 = await fetch("/v1/api/version", { cache: "no-store" });
+      const j2 = await r2.json();
+      if (j2 && j2.build && j2.build !== BUILD) {
+        newBuild = j2.build;
+        applyUpdate(now);
+      }
+    } catch (e2) {
+    }
+  }
+  if (!PREVIEW && BUILD) {
+    addEventListener("pointerdown", () => {
+      lastTouch = Date.now();
+    }, true);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkBuild(true);
+    });
+    setInterval(() => newBuild ? applyUpdate(false) : checkBuild(false), 6e4);
+  }
   function InstallRow() {
     useStore();
     const [help, setHelp] = G(false);
@@ -721,28 +1000,234 @@
     <${Title} sub="COMPANION APP" />
     <div class="card mgrCard frame9"><div class="cardBody">
       <div class="row"><span class="lbl">PLAYERS</span>
-        <${Stepper} label="players" value=${s2.players} onMinus=${() => upd({ players: clamp(s2.players - 1, 1, 4) })} onPlus=${() => upd({ players: clamp(s2.players + 1, 1, 4) })} /></div>
+        <${Stepper} label="players" value=${s2.players} onMinus=${() => upd({ players: clamp(s2.players - 1, 1, MTG.MAX_SEATS) })} onPlus=${() => upd({ players: clamp(s2.players + 1, 1, MTG.MAX_SEATS) })} /></div>
       <div class="row"><span class="lbl">STARTING LIFE</span>
         <${Stepper} label="starting life" value=${s2.life} onMinus=${() => upd({ life: clamp(s2.life - 5, 5, 200) })} onPlus=${() => upd({ life: clamp(s2.life + 5, 5, 200) })} /></div>
-      <div class="row">
+      ${TURNS && fe`<div class="row">
         <div class="col" style="gap:14px"><span class="lbl">TURN TIMER</span><span class="sub" style=${{ opacity: s2.timerOn ? 1 : 0.35 }}>MIN PER TURN</span></div>
         <div class="col" style="align-items:flex-end;gap:6px">
           <${Switch} label="Turn timer" on=${s2.timerOn} onToggle=${() => upd({ timerOn: !s2.timerOn })} />
           <${Stepper} small label="minutes" value=${s2.mins} disabled=${!s2.timerOn} onMinus=${() => upd({ mins: clamp(s2.mins - 1, 1, 30) })} onPlus=${() => upd({ mins: clamp(s2.mins + 1, 1, 30) })} />
         </div>
-      </div>
+      </div>`}
       <div class="row"><div class="col"><span class="lbl">COMMANDER</span><span class="sub">DAMAGE & TAX</span></div>
         <${Switch} label="Commander" on=${s2.commander} onToggle=${() => upd({ commander: !s2.commander })} /></div>
       <div class="col" style="gap:18px;padding-top:22px">
         <div class="col" style="gap:0">
           <button class="flatLink ruled" onClick=${() => go("host")}><span class="col">HOST A GAME<span>PLAYERS JOIN FROM THEIR OWN PHONES</span></span><${Chevron} /></button>
           <button class="flatLink ruled" onClick=${() => go("join")}><span class="col">JOIN A GAME<span>ENTER A HOST'S GAME CODE</span></span><${Chevron} /></button>
+          ${!PREVIEW && fe`<button class="flatLink ruled" onClick=${() => go("players")}><span class="col">PLAYERS & STATS<span>ACCOUNTS, SAVED COMMANDERS AND RECORDS</span></span><${Chevron} /></button>`}
           <${InstallRow} />
         </div>
         <button class="goldBtn goldTex" onClick=${startLocal}>START LOCAL GAME</button>
       </div>
     </div></div>
   </div>`;
+  }
+  function Players() {
+    const st = useStore();
+    const [name, setName] = G("");
+    const [pin, setPin] = G("");
+    const [err, setErr] = G("");
+    const [busy, setBusy] = G(false);
+    const sign = async (create) => {
+      if (name.trim().length < 2) {
+        setErr("NAMES NEED AT LEAST 2 CHARACTERS");
+        return;
+      }
+      if (!/^\d{4,8}$/.test(pin)) {
+        setErr("THE PIN IS 4 TO 8 DIGITS");
+        return;
+      }
+      setBusy(true);
+      setErr("");
+      const e2 = await signIn(name.trim(), pin, create);
+      setBusy(false);
+      if (e2) setErr(e2);
+      else {
+        setName("");
+        setPin("");
+      }
+    };
+    const pct = (p2) => p2.stats.games ? " \xB7 " + Math.round(100 * p2.stats.wins / p2.stats.games) + "%" : "";
+    return fe`<div class="tbl screen">
+    <div class="tblBlur" aria-hidden="true"></div>
+    <${Title} sub="PLAYERS & STATS" />
+    <div class="card mgrCard frame9"><div class="cardBody">
+      ${st.accounts.length === 0 && fe`<div class="hint" style="padding:8px 0 14px">No players on this device yet. Create an account below; it remembers the player's commanders and keeps their record.</div>`}
+      ${st.accounts.map((a2) => {
+      const p2 = st.profiles[a2.key];
+      return fe`<button class="flatLink ruled" onClick=${() => go("player/" + encodeURIComponent(a2.key))}>
+        <span class="avatar">${p2 && p2.icon || a2.name.slice(0, 1).toUpperCase()}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;text-align:left">${a2.name.toUpperCase()}<span>${p2 ? `${p2.stats.games} GAME${p2.stats.games === 1 ? "" : "S"} \xB7 ${p2.stats.wins} WIN${p2.stats.wins === 1 ? "" : "S"}${pct(p2)}` : "TAP TO OPEN"}</span></span><${Chevron} /></button>`;
+    })}
+      <div class="col" style="gap:12px;padding:16px 0 8px">
+        <span class="lbl">ADD A PLAYER</span>
+        <${GoogleButton} onDone=${(key) => go("player/" + encodeURIComponent(key))} onError=${setErr} />
+        ${st.googleId && fe`<span class="sub">OR USE A NAME AND PIN</span>`}
+        <input class="boxIn" style="flex:none" type="text" maxlength="24" autocomplete="off" aria-label="Player name" placeholder="Player name" value=${name} onInput=${(e2) => setName(e2.target.value)} />
+        <div style="display:flex;gap:12px">
+          <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin} onInput=${(e2) => setPin(e2.target.value.replace(/\D/g, "").slice(0, 8))} />
+          <button class="smallBtn" disabled=${busy} onClick=${() => sign(false)}>SIGN IN</button>
+          <button class="smallBtn" disabled=${busy} onClick=${() => sign(true)}>CREATE</button>
+        </div>
+        <div class="err">${err}</div>
+      </div>
+      <button class="flatLink back" onClick=${() => go("setup")}><${Chevron} left />BACK TO SETUP</button>
+    </div></div>
+  </div>`;
+  }
+  var when = (t2) => {
+    try {
+      return new Date(t2).toLocaleDateString(void 0, { month: "short", day: "numeric", year: "numeric" }).toUpperCase();
+    } catch (e2) {
+      return "";
+    }
+  };
+  var record = (st) => `${st.games} GAME${st.games === 1 ? "" : "S"} \xB7 ${st.wins} WIN${st.wins === 1 ? "" : "S"}` + (st.games ? " \xB7 " + Math.round(100 * st.wins / st.games) + "%" : "");
+  function FriendRow({ f: f2, action, onAction }) {
+    return fe`<div class="friendRow ruled">
+    <span class="avatar">${f2.icon || f2.name.slice(0, 1).toUpperCase()}</span>
+    <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+      <span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f2.name.toUpperCase()}${f2.mutual ? fe` <span class="subGold">· FRIENDS</span>` : ""}</span>
+      <span class="sub">${record(f2.stats)}${f2.games ? ` \xB7 ${f2.games} WITH YOU` : ""}</span>
+      ${f2.top && fe`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">PLAYS ${f2.top.name.toUpperCase()}</span>`}
+    </span>
+    <button class="textBtn" style="height:44px" onClick=${onAction}>${action}</button>
+  </div>`;
+  }
+  var pctOf = (st) => st && st.games ? Math.round(100 * st.wins / st.games) : 0;
+  var lengthOf = (m2) => m2 >= 60 ? Math.floor(m2 / 60) + "H " + String(m2 % 60).padStart(2, "0") + "M" : m2 + "M";
+  function Podium({ r: r2, place, me }) {
+    return fe`<div class=${"podium p" + place + (me ? " me" : "")}>
+    <span class="avatar">${r2.icon || r2.name.slice(0, 1).toUpperCase()}</span>
+    <span class="rank">${place}</span>
+    <span class="who">${r2.name.toUpperCase()}</span>
+    <span class="pct">${r2.stats.games ? pctOf(r2.stats) + "%" : "\u2014"}</span>
+    <span class="sub">${r2.stats.games} GAME${r2.stats.games === 1 ? "" : "S"}</span>
+    <span class="wl"><b>${r2.stats.wins}</b> – <i>${r2.stats.games - r2.stats.wins}</i></span>
+  </div>`;
+  }
+  function Profile({ k: k2 }) {
+    const st = useStore();
+    const [tab, setTab] = G("stats");
+    const [picking, setPicking] = G(false);
+    const [adding, setAdding] = G(false);
+    const [friend, setFriend] = G("");
+    const [err, setErr] = G("");
+    J(() => {
+      refreshProfile(k2);
+    }, [k2]);
+    const a2 = st.accounts.find((x2) => x2.key === k2);
+    const p2 = st.profiles[k2];
+    if (!a2) return fe`<div class="prof tbl"><div class="profIn"><div class="profBar"><button class="profBack" aria-label="Back" onClick=${() => go("players")}><${Chevron} left /></button><span class="profName">PLAYER</span></div>
+    <div class="hint" style="padding:24px 4px">This player is not signed in on this device.</div></div></div>`;
+    const post = async (path, body2) => {
+      const e2 = await accountPost(k2, path, body2);
+      setErr(e2);
+      return !e2;
+    };
+    const addFriend = async (name) => {
+      if ((name || "").trim().length < 2) {
+        setErr("TYPE A FRIEND'S PLAYER NAME");
+        return;
+      }
+      if (await post("friend", { name })) setFriend("");
+    };
+    const tabs = [["stats", "STATS"], ["commanders", "COMMANDERS"], ["history", "GAMES"], ["friends", "FRIENDS"]];
+    const icon = p2 && p2.icon || a2.name.slice(0, 1).toUpperCase();
+    let body = fe`<div class="hint" style="padding:24px 4px">Loading…</div>`;
+    if (p2 && tab === "stats") {
+      const timed = p2.history.filter((h2) => h2.mins > 0);
+      const avg = timed.length ? Math.round(timed.reduce((n2, h2) => n2 + h2.mins, 0) / timed.length) : 0;
+      const rows = [{ key: p2.key, name: p2.name, icon: p2.icon, stats: p2.stats, me: true }].concat(p2.friends).sort((x2, y2) => (y2.stats.games > 0) - (x2.stats.games > 0) || pctOf(y2.stats) - pctOf(x2.stats) || y2.stats.games - x2.stats.games);
+      const best = p2.commanders.slice().sort((x2, y2) => (y2.wins || 0) - (x2.wins || 0) || (y2.games || 0) - (x2.games || 0))[0];
+      const streak = (() => {
+        let n2 = 0;
+        for (const h2 of p2.history) {
+          if (h2.won) n2++;
+          else break;
+        }
+        return n2;
+      })();
+      body = fe`
+      <div class="statRow">
+        <div><span class="sub">GAMES</span><b class="pete">${p2.stats.games}</b></div>
+        <div><span class="sub">WIN RATE</span><b class="pete">${p2.stats.games ? pctOf(p2.stats) + "%" : "\u2014"}</b></div>
+        <div><span class="sub">AVG GAME</span><b class="pete">${avg ? lengthOf(avg) : "\u2014"}</b></div>
+      </div>
+      <span class="secHead">STANDINGS</span>
+      <div class="podiumRow">
+        ${rows[1] ? fe`<${Podium} r=${rows[1]} place=${2} me=${rows[1].me} />` : fe`<div class="podium ghost"></div>`}
+        <${Podium} r=${rows[0]} place=${1} me=${rows[0].me} />
+        ${rows[2] ? fe`<${Podium} r=${rows[2]} place=${3} me=${rows[2].me} />` : fe`<div class="podium ghost"></div>`}
+      </div>
+      ${rows.slice(3).map((r2, n2) => fe`<div class=${"standRow" + (r2.me ? " me" : "")}>
+        <span class="rank">${n2 + 4}</span><span class="avatar">${r2.icon || r2.name.slice(0, 1).toUpperCase()}</span>
+        <span class="who" style="flex:1 1 0;min-width:0">${r2.name.toUpperCase()}</span>
+        <span class="col" style="align-items:flex-end;gap:2px"><span class="pct">${r2.stats.games ? pctOf(r2.stats) + "%" : "\u2014"}</span><span class="sub">${r2.stats.games} GAMES · ${r2.stats.wins}–${r2.stats.games - r2.stats.wins}</span></span>
+      </div>`)}
+      ${rows.length < 2 && fe`<div class="hint" style="padding:4px 4px 0;text-align:center">Add friends in the Friends tab to see how you rank against them.</div>`}
+      ${best && fe`<span class="secHead">BEST COMMANDER</span>
+      <div class="bestCard" style=${best.art ? { backgroundImage: `linear-gradient(90deg, rgba(8,8,10,0.92) 30%, rgba(8,8,10,0.35)), url("${best.art}")` } : null}>
+        <span class="who">${best.name.toUpperCase()}</span><span class="sub">${best.games ? record(best) : "NOT PLAYED YET"}</span>
+      </div>`}
+      ${streak > 1 && fe`<div class="hint" style="padding:12px 4px 0;text-align:center">ON A ${streak}-GAME WIN STREAK</div>`}
+      <button class="textBtn" style="align-self:center;height:44px;margin-top:18px;opacity:0.8" onClick=${() => {
+        forgetAccount(k2);
+        go("players");
+      }}>SIGN OUT ON THIS DEVICE</button>`;
+    } else if (p2 && tab === "commanders") {
+      body = fe`<div style="padding:14px 0 6px">
+        ${adding ? fe`<${CmdrSearch} autoFocus onPick=${async (c2) => {
+        if (await post("commander", { cmdr: { name: c2.name, art: c2.art || "", image: c2.image || "" } })) setAdding(false);
+      }} />
+          <button class="textBtn" style="height:40px" onClick=${() => setAdding(false)}>CANCEL</button>` : fe`<button class="addCmdr" style="width:100%;height:52px;margin:0" onClick=${() => setAdding(true)}>+ ADD A COMMANDER</button>`}
+      </div>
+      ${p2.commanders.length === 0 && !adding && fe`<div class="hint" style="padding:10px 4px">No commanders yet. Add the ones you play and they are one tap away at the table.</div>`}
+      ${p2.commanders.map((c2) => fe`<div class="friendRow ruled">
+        <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="who">${c2.name.toUpperCase()}</span><span class="sub">${c2.games ? record(c2) : "NOT PLAYED YET"}</span></span>
+        <button class="textBtn" style="height:44px" onClick=${() => post("commander/remove", { name: c2.name })}>REMOVE</button>
+      </div>`)}`;
+    } else if (p2 && tab === "history") {
+      body = fe`${p2.history.length === 0 && fe`<div class="hint" style="padding:24px 4px">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
+      ${p2.history.map((h2) => fe`<div class="friendRow ruled">
+        <span class=${"result " + (h2.won ? "won" : "lost")}>${h2.won ? "WIN" : "LOSS"}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+          <span class="who">${(h2.commander || "NO COMMANDER").toUpperCase()}</span>
+          <span class="sub ell">${when(h2.at)} · ${h2.players} PLAYERS${h2.mins ? " \xB7 " + lengthOf(h2.mins) : ""}${h2.won ? "" : " \xB7 " + String(h2.winner || "").toUpperCase() + " WON"}</span>
+          ${h2.table && fe`<span class="sub ell" style="opacity:0.7">${h2.table.join(", ").toUpperCase()}</span>`}
+        </span>
+      </div>`)}`;
+    } else if (p2 && tab === "friends") {
+      body = fe`<div style="display:flex;gap:10px;padding:14px 0 8px">
+        <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e2) => setFriend(e2.target.value)} onKeyDown=${(e2) => {
+        if (e2.key === "Enter") addFriend(friend);
+      }} />
+        <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
+      </div>
+      ${p2.friends.length === 0 && fe`<div class="hint" style="padding:6px 4px 10px">Add a friend by their player name to see their record and what they play.</div>`}
+      ${p2.friends.map((f2) => fe`<${FriendRow} f=${f2} action="REMOVE" onAction=${() => post("friend/remove", { name: f2.name })} />`)}
+      ${p2.playedWith.length > 0 && fe`<span class="secHead">PLAYED WITH</span>`}
+      ${p2.playedWith.map((f2) => fe`<${FriendRow} f=${f2} action="ADD" onAction=${() => addFriend(f2.name)} />`)}`;
+    }
+    return fe`<div class="prof tbl"><div class="profIn">
+    <div class="profBar">
+      <button class="profBack" aria-label="Back to all players" onClick=${() => go("players")}><${Chevron} left /></button>
+      <button class="avatar" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${icon}</button>
+      <span class="profName">${a2.name.toUpperCase()}</span>
+      <button class="textBtn" style="height:44px;font-size:11px" onClick=${() => setPicking(!picking)}>${picking ? "DONE" : "ICON"}</button>
+    </div>
+    ${picking && fe`<div class="iconGrid">${ICONS.map((ic) => fe`<button class=${"iconPick" + (p2 && p2.icon === ic ? " on" : "")} aria-label=${"Icon " + ic} onClick=${async () => {
+      if (await post("icon", { icon: ic })) setPicking(false);
+    }}>${ic}</button>`)}</div>`}
+    <div class="tabRow">${tabs.map(([id, label]) => fe`<button class=${"tabBtn" + (tab === id ? " on" : "")} onClick=${() => {
+      setTab(id);
+      setErr("");
+    }}>${label}</button>`)}</div>
+    <div class="profBody">${body}<div class="err" style="text-align:center">${err}</div></div>
+  </div></div>`;
   }
   function Host() {
     const [code, setCode] = G(() => MTG.makeCode());
@@ -776,7 +1261,7 @@
       ${locked && fe`<div class="ruled" style="padding:6px 0 18px"><input class="field text" type="password" aria-label="Game password" placeholder="Set a password" value=${pw} onInput=${(e2) => setPw(e2.target.value)} /></div>`}
       <div class="row"><div class="col"><span class="lbl">SPECTATORS</span><span class="sub">${spec ? "CAN WATCH WITHOUT A SEAT" : "PLAYERS ONLY"}</span></div>
         <${Switch} label="Allow spectators" on=${spec} onToggle=${() => setSpec(!spec)} /></div>
-      <div class="hint" style="padding-top:6px">Players, life, turn timer and commander come from the setup screen.</div>
+      <div class="hint" style="padding-top:6px">Players, life and commander come from the setup screen.</div>
       <div class="err">${err}</div>
       <div class="col" style="gap:18px">
         <button class="goldBtn goldTex" disabled=${busy} onClick=${create}>${busy ? "CREATING\u2026" : "CREATE GAME"}</button>
@@ -848,6 +1333,7 @@
     const m2 = 20, gap = 18;
     const cw = (W2 - 2 * m2 - gap) / 2, rh = (H2 - 2 * m2 - gap) / 2;
     const x2 = m2 + cw + gap, y2 = m2 + rh + gap;
+    const tw = (W2 - 2 * m2 - 2 * gap) / 3, x3 = (k2) => m2 + k2 * (tw + gap);
     return {
       bl: { x: m2, y: y2, w: cw, h: rh, rot: 0 },
       br: { x: x2, y: y2, w: cw, h: rh, rot: 0 },
@@ -855,11 +1341,89 @@
       tl: { x: m2, y: m2, w: cw, h: rh, rot: 180 },
       bottom: { x: m2, y: y2, w: W2 - 2 * m2, h: rh, rot: 0, wide: true },
       top: { x: m2, y: m2, w: W2 - 2 * m2, h: rh, rot: 180, wide: true },
-      solo: { x: m2, y: m2, w: W2 - 2 * m2, h: H2 - 2 * m2, rot: 0, wide: true, solo: true }
+      solo: { x: m2, y: m2, w: W2 - 2 * m2, h: H2 - 2 * m2, rot: 0, wide: true, solo: true },
+      // thirds for 5 and 6 players; the middle seats stop short of the End Turn button
+      t3l: { x: m2, y: m2, w: tw, h: rh, rot: 180, fit: true },
+      t3m: { x: x3(1), y: m2, w: tw, h: rh - NOTCH, rot: 180, fit: true },
+      t3r: { x: x3(2), y: m2, w: tw, h: rh, rot: 180, fit: true },
+      b3l: { x: m2, y: y2, w: tw, h: rh, rot: 0, fit: true },
+      b3m: { x: x3(1), y: y2 + NOTCH, w: tw, h: rh - NOTCH, rot: 0, fit: true },
+      b3r: { x: x3(2), y: y2, w: tw, h: rh, rot: 0, fit: true }
     };
   }
-  var LAYOUTS = { 1: ["solo"], 2: ["bottom", "top"], 3: ["bottom", "tl", "tr"], 4: ["bl", "tl", "tr", "br"] };
-  var seatRot = (n2, i2) => ["tr", "tl", "top"].includes((LAYOUTS[n2] || LAYOUTS[4])[i2]) ? 180 : 0;
+  var NOTCH = TURNS ? 110 : 0;
+  var LAYOUTS = {
+    1: ["solo"],
+    2: ["bottom", "top"],
+    3: ["bottom", "tl", "tr"],
+    4: ["bl", "tl", "tr", "br"],
+    5: ["bl", "t3l", "t3m", "t3r", "br"],
+    6: ["b3l", "t3l", "t3m", "t3r", "b3r", "b3m"]
+  };
+  var SEAT_MIN_W = 560;
+  var SEAT_MIN_H = 400;
+  var fitScale = (w2, h2) => Math.min(1, w2 / SEAT_MIN_W, h2 / SEAT_MIN_H);
+  function slotsFor(plan, W2, H2, upright) {
+    const m2 = 20, gap = 18;
+    const { t: t2, b: b2, l: l2, r: r2 } = plan;
+    const n2 = t2 + b2 + l2 + r2;
+    const mid = t2 + b2 > 0;
+    const cols = (l2 ? 1 : 0) + (r2 ? 1 : 0);
+    const cw = !cols ? 0 : mid ? Math.round((W2 - 2 * m2) * 0.27) : (W2 - 2 * m2 - (cols - 1) * gap) / cols;
+    const mx = m2 + (l2 ? cw + gap : 0), mw = W2 - 2 * m2 - (l2 ? cw + gap : 0) - (r2 ? cw + gap : 0);
+    const rows = (t2 ? 1 : 0) + (b2 ? 1 : 0);
+    const rh = (H2 - 2 * m2 - (rows > 1 ? gap : 0)) / Math.max(rows, 1);
+    const row = (cnt, y2, rot) => Array.from({ length: cnt }, (_2, k2) => {
+      const w2 = (mw - (cnt - 1) * gap) / cnt;
+      return { x: mx + k2 * (w2 + gap), y: y2, w: w2, h: rh, rot };
+    });
+    const col = (cnt, x2, rot) => Array.from({ length: cnt }, (_2, k2) => {
+      const h2 = (H2 - 2 * m2 - (cnt - 1) * gap) / cnt;
+      return { x: x2, y: m2 + k2 * (h2 + gap), w: cw, h: h2, rot };
+    });
+    const T2 = row(t2, m2, 180), B2 = row(b2, t2 ? m2 + rh + gap : m2, 0), L2 = col(l2, m2, 90), R2 = col(r2, W2 - m2 - cw, 270);
+    const seq = (B2.length ? [B2[0]] : []).concat(L2.slice().reverse(), T2, R2, B2.slice(1).reverse());
+    let spot = { x: W2 - 70, y: 70 };
+    if (n2 > 1) {
+      if (rows === 2 || !mid) spot = { x: mid ? mx + mw / 2 : W2 / 2, y: H2 / 2 };
+      else if (t2 + b2 > 1) {
+        const w2 = (mw - (t2 + b2 - 1) * gap) / (t2 + b2);
+        spot = { x: mx + w2 + gap / 2, y: H2 / 2 };
+      } else spot = { x: l2 ? mx - gap / 2 : mx + mw + gap / 2, y: H2 / 2 };
+    }
+    const slots = seq.map((q2) => __spreadProps(__spreadValues({}, q2), { rot: upright ? 0 : q2.rot, fit: true, solo: n2 === 1 }));
+    slots.spot = spot;
+    return slots;
+  }
+  function edgesOf(plan) {
+    const E2 = { t: [], b: [], l: [], r: [] };
+    let k2 = 0;
+    if (plan.b) E2.b[0] = k2++;
+    for (let i2 = plan.l - 1; i2 >= 0; i2--) E2.l[i2] = k2++;
+    for (let i2 = 0; i2 < plan.t; i2++) E2.t[i2] = k2++;
+    for (let i2 = 0; i2 < plan.r; i2++) E2.r[i2] = k2++;
+    for (let i2 = plan.b - 1; i2 >= 1; i2--) E2.b[i2] = k2++;
+    return E2;
+  }
+  var edgesToOrder = (E2) => (E2.b.length ? [E2.b[0]] : []).concat(E2.l.slice().reverse(), E2.t, E2.r, E2.b.slice(1).reverse());
+  function arrangeAt(plan, from, x2, y2, W2, H2) {
+    const E2 = edgesOf(plan);
+    let home = "b";
+    ["t", "b", "l", "r"].forEach((k2) => {
+      const i2 = E2[k2].indexOf(from);
+      if (i2 >= 0) {
+        home = k2;
+        E2[k2].splice(i2, 1);
+      }
+    });
+    const cap = { t: 3, b: 3, l: 2, r: 2 };
+    let edge = x2 < W2 * 0.2 ? "l" : x2 > W2 * 0.8 ? "r" : y2 < H2 / 2 ? "t" : "b";
+    if (E2[edge].length >= cap[edge]) edge = home;
+    const cnt = E2[edge].length;
+    const rel = edge === "l" || edge === "r" ? y2 / H2 : x2 / W2;
+    E2[edge].splice(Math.max(0, Math.min(cnt, Math.floor(rel * (cnt + 1)))), 0, from);
+    return { plan: { t: E2.t.length, b: E2.b.length, l: E2.l.length, r: E2.r.length }, order: edgesToOrder(E2) };
+  }
   var quadsFor = (n2, W2, H2) => {
     const Q2 = quadsAll(W2, H2);
     return (LAYOUTS[n2] || LAYOUTS[4]).map((k2) => Q2[k2]);
@@ -879,20 +1443,161 @@
     J(() => () => clearTimeout(t2.current), []);
     return delta;
   }
-  function Seat({ g: g2, i: i2, q: q2, onMenu, canEdit, showActive }) {
-    const nameRef = Q(null);
+  var tintStyle = (hex, overArt) => `background:linear-gradient(180deg, ${hex}${overArt ? "4D" : "66"} 0%, ${hex}${overArt ? "1F" : "33"} 55%, ${hex}${overArt ? "33" : "4D"} 100%);box-shadow:inset 0 0 0 2px ${hex}99`;
+  var nameEl = null;
+  function openName(i2) {
+    if (!S2.game || !S2.game.seats[i2]) return;
+    if (nameEl) {
+      nameEl.value = S2.game.seats[i2].name || "";
+      try {
+        nameEl.focus();
+        nameEl.select();
+      } catch (e2) {
+      }
+    }
+    set({ nameEdit: i2 });
+  }
+  function closeName(save) {
+    const i2 = S2.nameEdit;
+    if (i2 < 0) return;
+    const v2 = nameEl ? nameEl.value : "";
+    set({ nameEdit: -1 });
+    if (nameEl) nameEl.blur();
+    if (save && S2.game && S2.game.seats[i2] && v2.trim() !== S2.game.seats[i2].name) dispatch({ type: "name", seat: i2, name: v2 });
+  }
+  function NameEditor() {
+    const st = useStore();
+    const i2 = st.nameEdit;
+    const open = i2 >= 0 && !!(st.game && st.game.seats[i2]);
+    const [form, setForm] = G(false);
+    const [pin, setPin] = G("");
+    const [err, setErr] = G("");
+    const [busy, setBusy] = G(false);
+    J(() => {
+      setForm(false);
+      setPin("");
+      setErr("");
+    }, [i2]);
+    const pick = (key) => {
+      set({ nameEdit: -1 });
+      if (nameEl) nameEl.blur();
+      seatAs(i2, key);
+    };
+    const sign = async (create) => {
+      const name = nameEl ? nameEl.value.trim() : "";
+      if (name.length < 2) {
+        setErr("TYPE THE PLAYER NAME ABOVE FIRST");
+        return;
+      }
+      if (!/^\d{4,8}$/.test(pin)) {
+        setErr("THE PIN IS 4 TO 8 DIGITS");
+        return;
+      }
+      setBusy(true);
+      setErr("");
+      const e2 = await signIn(name, pin, create);
+      setBusy(false);
+      if (e2) {
+        setErr(e2);
+        return;
+      }
+      pick(name.toLowerCase().replace(/\s+/g, " "));
+    };
+    const tab = open ? 0 : -1;
+    return fe`<div class=${"nameEdit" + (open ? " open" : "")} onPointerDown=${(e2) => {
+      if (e2.target === e2.currentTarget) {
+        e2.preventDefault();
+        closeName(true);
+      }
+    }}>
+    <div class="nameEditBar">
+      <span class="lbl">${open ? "PLAYER " + (i2 + 1) + " NAME" : ""}</span>
+      <input ref=${(el) => {
+      if (el) nameEl = el;
+    }} class="nameEditIn" type="text" maxlength="24" placeholder="Player name" aria-label="Player name"
+        autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck=${false} enterkeyhint="done" tabindex=${tab}
+        onKeyDown=${(e2) => {
+      if (e2.key === "Enter") {
+        if (form) sign(false);
+        else closeName(true);
+      } else if (e2.key === "Escape") closeName(false);
+    }} />
+      <button class="goldBtn goldTex nameEditDone" tabindex=${tab} onClick=${() => closeName(true)}>DONE</button>
+      ${!PREVIEW && fe`<div class="acctRow">
+        ${st.accounts.length > 0 && fe`<span class="sub" style="width:100%">SAVED PLAYERS · TAP TO SIT</span>`}
+        ${st.accounts.map((a2) => fe`<button class="acctChip" tabindex=${tab} onClick=${() => pick(a2.key)}>${st.profiles[a2.key] && st.profiles[a2.key].icon ? st.profiles[a2.key].icon + " " : ""}${a2.name.toUpperCase()}</button>`)}
+        <button class="acctChip new" tabindex=${tab} onClick=${() => {
+      setForm(!form);
+      setErr("");
+    }}>${form ? "CANCEL" : "+ SIGN IN / NEW PLAYER"}</button>
+      </div>`}
+      ${form && fe`<div class="acctForm">
+        <${GoogleButton} onDone=${pick} onError=${setErr} />
+        <span class="hint" style="width:100%">An account remembers this player's commanders and record. Type the name above, then a 4 to 8 digit PIN.</span>
+        <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin}
+          onInput=${(e2) => setPin(e2.target.value.replace(/\D/g, "").slice(0, 8))} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") sign(false);
+    }} />
+        <button class="smallBtn" disabled=${busy} onClick=${() => sign(false)}>SIGN IN</button>
+        <button class="smallBtn" disabled=${busy} onClick=${() => sign(true)}>CREATE</button>
+        <span class="err" style="width:100%">${err}</span>
+      </div>`}
+    </div>
+  </div>`;
+  }
+  function CmdrPicker() {
+    const st = useStore();
+    const i2 = st.cmdrPick;
+    const open = i2 >= 0 && !!(st.game && st.game.seats[i2]);
+    const [vh, setVh] = G(0);
+    J(() => {
+      const vv = window.visualViewport;
+      const f2 = () => setVh(vv ? vv.height : innerHeight);
+      f2();
+      if (vv) vv.addEventListener("resize", f2);
+      addEventListener("resize", f2);
+      return () => {
+        if (vv) vv.removeEventListener("resize", f2);
+        removeEventListener("resize", f2);
+      };
+    }, []);
+    if (!open) return null;
+    const close = () => set({ cmdrPick: -1 });
+    const prof = st.profiles[st.game.seats[i2].acct];
+    const saved = prof ? prof.commanders.slice(0, 8) : [];
+    const take = (c2) => {
+      dispatch({ type: "addCmdr", seat: i2, cmdr: c2 });
+      saveCommander(i2, c2);
+      close();
+    };
+    return fe`<div class="nameEdit open" onPointerDown=${(e2) => {
+      if (e2.target === e2.currentTarget) {
+        e2.preventDefault();
+        close();
+      }
+    }}>
+    <div class="nameEditBar cmdrBar" style=${vh ? { maxHeight: Math.max(220, vh - 28) + "px" } : null}>
+      <div style="width:100%;display:flex;align-items:center;justify-content:space-between"><span class="lbl" style="width:auto">${MTG.seatLabel(st.game, i2).toUpperCase()} · COMMANDER</span>
+        <button class="textBtn" onClick=${close}>CANCEL</button></div>
+      ${saved.length > 0 && fe`<div class="col" style="width:100%;gap:0">
+        <span class="sub">${prof.name.toUpperCase()}'S COMMANDERS · TAP TO USE</span>
+        ${saved.map((c2) => fe`<button class="pickRow" style="justify-content:flex-start" onClick=${() => take(c2)}>
+          <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
+          <span class="col" style="flex:1 1 0;min-width:0"><span style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c2.name.toUpperCase()}</span>
+            <span class="subGold">${c2.games ? `${c2.games} GAME${c2.games === 1 ? "" : "S"} \xB7 ${c2.wins} WIN${c2.wins === 1 ? "" : "S"}` : "NOT PLAYED YET"}</span></span><${Chevron} /></button>`)}
+      </div>`}
+      <div style="width:100%"><${CmdrSearch} autoFocus=${!saved.length} onPick=${take} /></div>
+    </div>
+  </div>`;
+  }
+  function Seat({ g: g2, i: i2, q: q2, onMenu, canEdit, showActive, mark }) {
     const wasEdit = Q(canEdit);
     J(() => {
-      if (canEdit && !wasEdit.current && i2 === S2.seat && !g2.seats[i2].name && nameRef.current && S2.role === "player") nameRef.current.focus();
+      if (canEdit && !wasEdit.current && i2 === S2.seat && !g2.seats[i2].name && S2.role === "player") openName(i2);
       wasEdit.current = canEdit;
     }, [canEdit, S2.seat === i2]);
     const s2 = g2.seats[i2];
     const delta = useDelta(s2.life);
-    const [name, setName] = G(s2.name);
-    const focused = Q(false);
-    J(() => {
-      if (!focused.current) setName(s2.name);
-    }, [s2.name]);
     const d2 = (a2) => canEdit && dispatch(__spreadProps(__spreadValues({}, a2), { seat: i2 }));
     const det = MTG.details(g2, i2);
     const n2 = MTG.activeCount(g2, i2);
@@ -900,29 +1605,25 @@
     const detPos = q2.wide && !q2.solo ? "left: 60px; width: 520px" : "left: 130px; right: 130px";
     const cmdr = g2.settings.commander;
     const art = s2.cmdrs[0] && (s2.cmdrs[0].art || s2.cmdrs[0].image);
-    const compact = q2.h < 440;
-    return fe`<div class="seat" style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}>
-    <div class="seatIn" style=${{ transform: q2.rot ? "rotate(180deg)" : "none" }}>
+    const turned = q2.rot === 90 || q2.rot === 270;
+    const lw = turned ? q2.h : q2.w, lh = turned ? q2.w : q2.h;
+    const fs = q2.fit ? fitScale(lw, lh) : 1;
+    const iw = lw / fs, ih = lh / fs;
+    const move = q2.rot === 180 ? `translate(${q2.w}px,${q2.h}px) rotate(180deg) ` : q2.rot === 90 ? `translate(${q2.w}px,0px) rotate(90deg) ` : q2.rot === 270 ? `translate(0px,${q2.h}px) rotate(270deg) ` : "";
+    const inStyle = { right: "auto", bottom: "auto", width: iw + "px", height: ih + "px", transformOrigin: "0 0", transform: move + `scale(${fs})` };
+    const tint = MTG.seatColor(g2, i2);
+    const compact = ih < 440;
+    return fe`<div class=${"seat" + (mark ? " " + mark : "")} data-seat=${i2} style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}>
+    <div class="seatIn" style=${inStyle}>
       ${art && fe`<div class="seatArt" aria-hidden="true" style=${{ backgroundImage: `url("${art}")` }}></div>`}
       <div class="seatShade" aria-hidden="true"></div>
+      ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && fe`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g2, i2) && fe`<div class="outVeil" aria-hidden="true">${s2.out ? "CONCEDED" : "DEFEATED"}</div>`}
-      <div style=${`position:absolute;top:${compact ? 14 : 40}px;${centerPos};display:flex;justify-content:center;z-index:2`}>
-        ${!canEdit ? fe`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g2, i2).toUpperCase()}</div>` : fe`<input class="nameIn" ref=${nameRef} type="text" aria-label="Player name" placeholder="Player Name" maxlength="24" value=${name}
-          onFocus=${() => {
-      focused.current = true;
-    }}
-          onInput=${(e2) => setName(e2.target.value)}
-          onBlur=${() => {
-      focused.current = false;
-      if (name !== s2.name) d2({ type: "name", name });
-    }}
-          onKeyDown=${(e2) => {
-      if (e2.key === "Enter") e2.target.blur();
-    }} />`}
-      </div>
-      <div style=${`position:absolute;top:${compact ? 72 : 102}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
+      ${!canEdit ? fe`<div class=${"nameBand" + (compact ? " compact" : "")}><span>${s2.icon ? s2.icon + " " : ""}${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>` : fe`<button class=${"nameBand" + (compact ? " compact" : "")} aria-label="Edit player name" onClick=${() => openName(i2)}><span>${s2.icon ? s2.icon + " " : ""}${s2.name ? s2.name.toUpperCase() : fe`<i>PLAYER NAME</i>`}</span></button>`}
+      <div style=${`position:absolute;top:${compact ? 62 : 84}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x2) => fe`<div class="detLine"><b>${x2.label}</b><span> ${x2.text}</span></div>`)}
+        ${canEdit && cmdr && !s2.cmdrs.length && !det.length && fe`<button class="addCmdr" style="pointer-events:auto" onClick=${() => set({ cmdrPick: i2 })}>+ COMMANDER</button>`}
       </div>
       ${canEdit && fe`<button class="lifeZone" aria-label="Lose one life" style="left:0;padding:0 0 0 38px;text-align:left" onClick=${() => d2({ type: "life", d: -1 })}>−</button>
       <button class="lifeZone" aria-label="Gain one life" style="right:0;padding:0 38px 0 0;text-align:right" onClick=${() => d2({ type: "life", d: 1 })}>+</button>`}
@@ -982,19 +1683,152 @@
     const st = useStore();
     const g2 = st.game;
     const [menu, setMenu] = G(-1);
+    const [menuTab, setMenuTab] = G("");
     const n2 = g2.seats.length;
     const timerOn = g2.settings.timerOn;
     const vp = useViewport();
+    const plan = MTG.planOf(g2);
+    const dims = Q({ W: 1240, H: 992 });
+    const { drag, handlers } = useSeatDrag(g2, plan, dims);
     return fe`<${Stage} turnPortrait minRatio=${1.25} render=${(W2, H2) => {
-      const quads = quadsFor(n2, W2, H2);
-      return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
-    ${quads.map((q2, i2) => fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${q2} canEdit=${true} showActive=${n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`)}
-    ${n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
-    ${n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
+      dims.current = { W: W2, H: H2 };
+      const slots = slotsFor(drag ? drag.plan : plan, W2, H2);
+      const place = drag ? drag.order : null;
+      const slotOf = (i2) => place ? place.indexOf(i2) : i2;
+      return fe`<div class="tbl dragTbl" ...${handlers} style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
+    ${g2.seats.map((_2, i2) => {
+        const home = slots[slotOf(i2)];
+        if (drag && drag.from === i2) {
+          const w2 = home.w * 0.62, h2 = home.h * 0.62;
+          return fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${__spreadProps(__spreadValues({}, home), { x: drag.x - w2 / 2, y: drag.y - h2 / 2, w: w2, h: h2 })} canEdit=${true} mark="dragging" showActive=${false} onMenu=${setMenu} />`;
+        }
+        return fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${home} canEdit=${true} showActive=${TURNS && n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`;
+      })}
+    ${drag && (() => {
+        const q2 = slots[slotOf(drag.from)];
+        return fe`<div class="dropSlot" style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}></div>`;
+      })()}
+    ${TURNS && n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
+    ${TURNS && n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
+    ${!PREVIEW && !TURNS && !drag && fe`<${TvButton} x=${slots.spot.x} y=${slots.spot.y} onPair=${() => {
+        setMenuTab("host");
+        setMenu(0);
+      }} />`}
     ${PREVIEW && fe`<${PreviewBar} />`}
   </div>`;
     }} />
-  ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} rot=${vp.h > vp.w ? 0 : seatRot(n2, menu)} isHost=${true} onClose=${() => setMenu(-1)} />`}`;
+  ${drag && fe`<div class="sitBanner">DRAG TO ANY EDGE OF THE TABLE · LET GO TO SEAT</div>`}
+  <${WinBar} g=${g2} />
+  ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} start=${menuTab} rot=${menuTab || vp.h > vp.w ? 0 : slotsFor(plan, 1240, 992)[menu].rot} isHost=${true} onClose=${() => {
+      setMenu(-1);
+      setMenuTab("");
+    }} />`}`;
+  }
+  function useSeatDrag(g2, plan, dims) {
+    const [drag, setDrag] = G(null);
+    const press = Q(null);
+    const live = Q({ g: g2, plan });
+    live.current = { g: g2, plan };
+    const n2 = g2.seats.length;
+    const toTable = (cx, cy) => {
+      const el = document.getElementById("stage");
+      const { W: W2, H: H2 } = dims.current;
+      if (!el) return { x: cx, y: cy };
+      const r2 = el.getBoundingClientRect();
+      let dx = cx - (r2.left + r2.width / 2), dy = cy - (r2.top + r2.height / 2);
+      const turned = r2.height > r2.width;
+      const k2 = (turned ? r2.height : r2.width) / W2;
+      if (turned) {
+        const t2 = dx;
+        dx = dy;
+        dy = -t2;
+      }
+      return { x: dx / k2 + W2 / 2, y: dy / k2 + H2 / 2 };
+    };
+    const seatAt = (p2) => {
+      const { W: W2, H: H2 } = dims.current;
+      const slots = slotsFor(live.current.plan, W2, H2);
+      for (let k2 = 0; k2 < slots.length; k2++) {
+        const q2 = slots[k2];
+        if (p2.x >= q2.x && p2.x <= q2.x + q2.w && p2.y >= q2.y && p2.y <= q2.y + q2.h) return k2;
+      }
+      return -1;
+    };
+    const preview = (from, p2) => {
+      const { W: W2, H: H2 } = dims.current;
+      return __spreadValues({ from, x: p2.x, y: p2.y }, arrangeAt(live.current.plan, from, p2.x, p2.y, W2, H2));
+    };
+    const clear = () => {
+      const p2 = press.current;
+      if (p2) clearTimeout(p2.t);
+      press.current = null;
+      setDrag(null);
+    };
+    J(() => clear, []);
+    const handlers = n2 < 2 ? {} : {
+      onPointerDown: (e2) => {
+        if (e2.button || press.current) return;
+        if (e2.target && e2.target.closest && e2.target.closest(".tvBtn")) return;
+        const at = toTable(e2.clientX, e2.clientY);
+        const i2 = seatAt(at);
+        if (i2 < 0) return;
+        const p2 = { id: e2.pointerId, i: i2, sx: e2.clientX, sy: e2.clientY, at, live: false };
+        p2.t = setTimeout(() => {
+          p2.live = true;
+          try {
+            if (navigator.vibrate) navigator.vibrate(15);
+          } catch (e3) {
+          }
+          setDrag(preview(i2, p2.at));
+        }, 500);
+        press.current = p2;
+      },
+      onPointerMove: (e2) => {
+        const p2 = press.current;
+        if (!p2 || e2.pointerId !== p2.id) return;
+        if (!p2.live) {
+          if (Math.abs(e2.clientX - p2.sx) + Math.abs(e2.clientY - p2.sy) > 14) clear();
+          return;
+        }
+        p2.at = toTable(e2.clientX, e2.clientY);
+        setDrag(preview(p2.i, p2.at));
+      },
+      onPointerUp: (e2) => {
+        const p2 = press.current;
+        if (!p2 || e2.pointerId !== p2.id) return;
+        if (p2.live) {
+          const kill = (ev) => {
+            ev.stopPropagation();
+            ev.preventDefault();
+          };
+          addEventListener("click", kill, true);
+          setTimeout(() => removeEventListener("click", kill, true), 80);
+          const d2 = preview(p2.i, toTable(e2.clientX, e2.clientY));
+          dispatch({ type: "arrange", order: d2.order, plan: d2.plan });
+        }
+        clear();
+      },
+      onPointerCancel: clear,
+      onContextMenu: (e2) => e2.preventDefault()
+    };
+    return { drag, handlers };
+  }
+  function WinBar({ g: g2 }) {
+    const st = useStore();
+    const [busy, setBusy] = G(false);
+    const alive = g2.seats.map((_2, k2) => k2).filter((k2) => !MTG.isDead(g2, k2));
+    if (PREVIEW || g2.seats.length < 2 || alive.length !== 1 || !g2.code || st.savedGame === g2.startedAt || !g2.seats.some((x2) => x2.acct)) return null;
+    const save = async () => {
+      setBusy(true);
+      const r2 = await net.ask({ t: "record", winner: alive[0] }, ["recorded"]);
+      setBusy(false);
+      if (r2.t === "recorded" && (r2.ok || /already/i.test(r2.error || ""))) {
+        set({ savedGame: g2.startedAt });
+        toast(r2.ok ? `Saved to ${r2.players} player record${r2.players === 1 ? "" : "s"}` : "This game is already saved");
+        S2.accounts.forEach((a2) => refreshProfile(a2.key));
+      } else toast(r2.t === "recorded" ? r2.error : "Can't reach the server");
+    };
+    return fe`<button class="goldBtn goldTex winBar" disabled=${busy} onClick=${save}>${MTG.seatLabel(g2, alive[0]).toUpperCase()} WINS · SAVE GAME</button>`;
   }
   function SoloClock({ g: g2 }) {
     const rem = remaining(g2, useNow());
@@ -1002,15 +1836,24 @@
   }
   function phoneGrid(n2, W2, H2) {
     const m2 = 20, gap = 18;
-    if (W2 >= H2) return { quads: quadsFor(n2, W2, H2).map((q2) => __spreadProps(__spreadValues({}, q2), { rot: 0 })), et: { x: W2 / 2, y: H2 / 2, s: 0.9 } };
-    const strip = n2 > 1 ? 200 : 0, half = Math.ceil(n2 / 2);
-    const h2 = (H2 - 2 * m2 - gap * (n2 - 1) - strip) / n2;
+    if (W2 >= H2) return { quads: quadsFor(n2, W2, H2).map((q2) => __spreadProps(__spreadValues({}, q2), { rot: 0, fit: true })), et: { x: W2 / 2, y: H2 / 2, s: 0.9 } };
+    const strip = TURNS && n2 > 1 ? 200 : 0;
+    const lay = (cols) => {
+      const rows = Math.ceil(n2 / cols);
+      const w2 = (W2 - 2 * m2 - gap * (cols - 1)) / cols, h2 = (H2 - 2 * m2 - gap * (rows - 1) - strip) / rows;
+      return { cols, rows, w: w2, h: h2, s: Math.min(1, w2 / SEAT_MIN_W, h2 / 480) };
+    };
+    const one = lay(1), two = lay(2);
+    const L2 = n2 > 2 && two.s > one.s + 0.01 ? two : one;
+    const split = Math.ceil(L2.rows / 2);
     const quads = [];
     let y2 = m2, etY = H2 / 2;
-    for (let k2 = 0; k2 < n2; k2++) {
-      quads.push({ x: m2, y: y2, w: W2 - 2 * m2, h: h2, rot: 0 });
-      y2 += h2 + gap;
-      if (k2 === half - 1 && strip) {
+    for (let r2 = 0; r2 < L2.rows; r2++) {
+      const inRow = Math.min(L2.cols, n2 - r2 * L2.cols);
+      const w2 = (W2 - 2 * m2 - gap * (inRow - 1)) / inRow;
+      for (let c2 = 0; c2 < inRow; c2++) quads.push({ x: m2 + c2 * (w2 + gap), y: y2, w: w2, h: L2.h, rot: 0, fit: true });
+      y2 += L2.h + gap;
+      if (r2 === split - 1 && strip) {
         etY = y2 - gap / 2 + strip / 2;
         y2 += strip;
       }
@@ -1036,7 +1879,7 @@
       net.send({ t: "sit", seat: k2 });
     };
     const n2 = g2.seats.length;
-    const mine = seated && g2.active === i2;
+    const mine = TURNS && seated && g2.active === i2;
     const toggle = seated && fe`<button class="viewToggle" onClick=${flip} aria-label=${grid ? "Show only my seat" : "Show all players"}>
     ${grid ? fe`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>MY SEAT` : fe`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="3" width="8" height="8" rx="1"></rect><rect x="3" y="13" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect></svg>`}</button>`;
     const turned = vp.h > vp.w;
@@ -1045,11 +1888,11 @@
       return fe`<${Stage} min=${900} render=${(W2, H2) => {
         const L2 = phoneGrid(n2, W2, H2);
         return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
-        ${L2.quads.map((q2, k2) => fe`<${Seat} key=${k2} g=${g2} i=${k2} q=${q2} canEdit=${seated} showActive=${n2 > 1 && g2.active === k2 && !MTG.isDead(g2, k2)} onMenu=${setMenu} />`)}
+        ${L2.quads.map((q2, k2) => fe`<${Seat} key=${k2} g=${g2} i=${k2} q=${q2} canEdit=${seated} showActive=${TURNS && n2 > 1 && g2.active === k2 && !MTG.isDead(g2, k2)} onMenu=${setMenu} />`)}
         ${L2.quads.map((q2, k2) => k2 === i2 || g2.seats[k2].owner ? null : !seated ? fe`<button class="sitHere" style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`} onClick=${() => sit(k2)}>
               <span class="goldBtn goldTex" style="width:auto;padding:0 34px">SIT HERE</span></button>` : fe`<div style=${`position:absolute;left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px;pointer-events:none;z-index:8`}>
-              <button class="movePill" style="left:auto;right:18px" onClick=${() => sit(k2)}>MOVE HERE</button></div>`)}
-        ${n2 > 1 && fe`<div style=${`position:absolute;left:${L2.et.x}px;top:${L2.et.y}px;transform:scale(${L2.et.s});z-index:12`}><${EndTurn} g=${g2} x=${0} y=${0} enabled=${seated} /></div>`}
+              <button class="movePill" style=${q2.w < 700 ? `left:50%;transform:translateX(-50%);top:${Math.round(q2.h * 0.2)}px;white-space:nowrap` : "left:auto;right:18px"} onClick=${() => sit(k2)}>MOVE HERE</button></div>`)}
+        ${TURNS && n2 > 1 && fe`<div style=${`position:absolute;left:${L2.et.x}px;top:${L2.et.y}px;transform:scale(${L2.et.s});z-index:12`}><${EndTurn} g=${g2} x=${0} y=${0} enabled=${seated} /></div>`}
       </div>`;
       }} />
     ${!seated && fe`<div class="sitBanner">TAP AN OPEN SEAT TO SIT DOWN</div>`}${!st.conn && fe`<div class="connDot" title="Reconnecting"></div>`}
@@ -1060,7 +1903,7 @@
       const q2 = quadsAll(W2, H2).solo;
       return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
     <${Seat} g=${g2} i=${i2} q=${q2} canEdit=${true} showActive=${mine} onMenu=${setMenu} />
-    ${mine ? fe`<${EndTurn} g=${g2} x=${tall ? W2 / 2 : W2 - 190} y=${tall ? H2 - 270 : 210} enabled=${true} />` : fe`<div class="sub" style=${`position:absolute;${tall ? "bottom:120px;left:0;right:0;text-align:center" : "top:44px;right:60px"};z-index:6;font-size:15px`}>${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</div>`}
+    ${!TURNS ? null : mine ? fe`<${EndTurn} g=${g2} x=${tall ? W2 / 2 : W2 - 190} y=${tall ? H2 - 270 : 210} enabled=${true} />` : fe`<div class="sub" style=${`position:absolute;${tall ? "bottom:120px;left:0;right:0;text-align:center" : "top:44px;right:60px"};z-index:6;font-size:15px`}>${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</div>`}
   </div>`;
     }} />
   ${overlay}
@@ -1071,9 +1914,9 @@
     <button class="flatLink back" style="width:auto;position:relative;z-index:1" onClick=${leaveGame}><${Chevron} left />BACK</button></div>`;
   }
   var HEAD = { "": "MENU", add: "COMMANDER", search: "COMMANDER", cmd: "COMMANDER DAMAGE", ctr: "COUNTERS", status: "STATUS", extra: "EXTRA TURNS", timer: "TURN TIMER", host: "HOSTED GAME" };
-  function Menu({ g: g2, i: i2, rot, isHost, onClose, onView }) {
+  function Menu({ g: g2, i: i2, rot, isHost, onClose, onView, start }) {
     const st = useStore();
-    const [tab, setTab] = G("");
+    const [tab, setTab] = G(start || "");
     const [pick, setPick] = G(false);
     const [custom, setCustom] = G("");
     const [confirm, setConfirm] = G("");
@@ -1101,13 +1944,13 @@
     items.push({ label: "COUNTERS", summary: ctrSum, t: "ctr" });
     items.push({ label: "STATUS", summary: statOn.map((f2) => f2.label).join(" \xB7 "), t: "status" });
     const exN = MTG.extraCount(g2, i2);
-    if (n2 > 1) items.push({ label: "EXTRA TURN", summary: exN ? exN + (exN > 1 ? " EXTRA TURNS QUEUED" : " EXTRA TURN QUEUED") : "", t: "extra" });
+    if (TURNS && n2 > 1) items.push({ label: "EXTRA TURN", summary: exN ? exN + (exN > 1 ? " EXTRA TURNS QUEUED" : " EXTRA TURN QUEUED") : "", t: "extra" });
     if (onView) items.push({ label: "SHOW ONLY MY SEAT", summary: "ONE BIG LIFE TOTAL", fn: () => {
       onClose();
       onView();
     } });
     if (isHost) {
-      items.push({ label: "TURN TIMER", summary: g2.settings.timerOn ? g2.settings.mins + " MIN PER TURN" : "OFF", t: "timer" });
+      if (TURNS) items.push({ label: "TURN TIMER", summary: g2.settings.timerOn ? g2.settings.mins + " MIN PER TURN" : "OFF", t: "timer" });
       items.push({ label: local ? "TV DISPLAY" : "HOSTED GAME", summary: g2.code ? "CODE " + g2.code + (g2.locked ? " \xB7 PASSWORD ON" : "") : st.conn ? "CONNECTING\u2026" : "OFFLINE", t: "host" });
     }
     const concede = () => {
@@ -1158,6 +2001,7 @@
 
       ${tab === "" && fe`
         <div class="col" style="align-items:flex-start;gap:8px;padding:8px 0 4px">
+          <div class="swatches" role="group" aria-label="Seat colour">${MTG.COLORS.map((c2) => fe`<button class=${"swatch" + ((s2.color || MTG.COLORS[i2 % 6].key) === c2.key ? " on" : "") + (c2.hex ? "" : " none")} aria-label=${c2.label} title=${c2.label} style=${c2.hex ? { background: c2.hex } : null} onClick=${() => d2({ type: "color", key: c2.key })}></button>`)}</div>
           ${items.map((it) => fe`<button class="menuItem" onClick=${() => it.fn ? it.fn() : goTab(it.t)}><span>${it.label}<${Chevron} /></span><span class="subGold">${it.summary}</span></button>`)}
         </div>
         <div class="col" style="gap:8px;padding-top:16px;margin-top:auto">
@@ -1189,6 +2033,7 @@
 
       ${tab === "search" && fe`<${CmdrSearch} onPick=${(c2) => {
       d2(editIdx >= 0 ? { type: "setCmdr", idx: editIdx, cmdr: c2 } : { type: "addCmdr", cmdr: c2 });
+      saveCommander(i2, c2);
       goTab("add");
     }}
         onRemove=${editIdx >= 0 ? () => {
@@ -1311,6 +2156,7 @@
     };
     const setRoom = (p2) => net.send(__spreadValues({ t: "room" }, p2));
     return fe`<div class="col" style="gap:10px;padding-top:12px">
+    <${TvPair} />
     <div class="col ruled" style="align-items:center;gap:8px;padding:8px 0 22px">
       <span class="sub">${local ? "TV CODE" : "GAME CODE"}</span>
       <span class="bigCode">${g2.code}</span>
@@ -1342,6 +2188,173 @@
         <${Switch} label="Spectators" on=${g2.spectators} onToggle=${() => setRoom({ spectators: !g2.spectators })} /></div>
       <div class="hint">${g2.seats.filter((x2) => x2.owner).length} of ${g2.seats.length} seats taken from phones${st.conn ? "" : " \xB7 reconnecting\u2026"}</div>`}
   </div>`;
+  }
+  function TvPair() {
+    const st = useStore();
+    const [code, setCode] = G("");
+    const [msg, setMsg] = G("");
+    const [busy, setBusy] = G(false);
+    const run = async (c2) => {
+      setBusy(true);
+      setMsg("");
+      const e2 = await castToTv(c2);
+      setBusy(false);
+      setMsg(e2 || "ON THE TV NOW");
+      if (!e2) setCode("");
+    };
+    return fe`<div class="col ruled" style="gap:10px;padding:4px 0 18px">
+    ${st.pairedTv ? fe`
+      <button class="goldBtn goldTex" style="height:64px;font-size:19px" disabled=${busy} onClick=${() => run("")}>SHOW ON TV · ${st.pairedTv}</button>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span class=${/NOW$/.test(msg) ? "subGold" : "err"}>${msg}</span>
+        <button class="textBtn" onClick=${() => {
+      forgetTv();
+      setMsg("");
+    }}>FORGET THIS TV</button>
+      </div>` : fe`
+      <span class="lbl">PAIR A TV</span>
+      <span class="hint">Open ${location.host}/v1/tv on the TV. Type the TV's 4-character code here once; after that one tap sends any game to it.</span>
+      <div style="display:flex;gap:12px">
+        <input class="boxIn" type="text" aria-label="TV code" placeholder="TV CODE" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck=${false} style="text-transform:uppercase;letter-spacing:0.3em;text-align:center" value=${code}
+          onInput=${(e2) => setCode(e2.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4))} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") run(code);
+    }} />
+        <button class="smallBtn" disabled=${busy || code.length !== 4} onClick=${() => run(code)}>PAIR</button>
+      </div>
+      <span class="err">${msg}</span>`}
+  </div>`;
+  }
+  var SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+  function say(text) {
+    try {
+      if (!window.speechSynthesis) return;
+      speechSynthesis.cancel();
+      const u2 = new SpeechSynthesisUtterance(text);
+      u2.rate = 1.02;
+      speechSynthesis.speak(u2);
+    } catch (e2) {
+    }
+  }
+  function AskPanel() {
+    const st = useStore();
+    const [q2, setQ] = G("");
+    const [answer, setAnswer] = G("");
+    const [err, setErr] = G("");
+    const [busy, setBusy] = G(false);
+    const [listening, setListening] = G(false);
+    const rec = Q(null);
+    const heard = Q("");
+    J(() => {
+      if (!st.ask) {
+        try {
+          if (rec.current) rec.current.abort();
+        } catch (e2) {
+        }
+        try {
+          if (window.speechSynthesis) speechSynthesis.cancel();
+        } catch (e2) {
+        }
+        setListening(false);
+      }
+    }, [st.ask]);
+    if (!st.ask) return null;
+    const send = async (text) => {
+      const question = (text || "").trim();
+      if (question.length < 3) {
+        setErr("ASK A QUESTION FIRST");
+        return;
+      }
+      setBusy(true);
+      setErr("");
+      setAnswer("");
+      const g2 = S2.game;
+      const commanders = g2 ? g2.seats.flatMap((s2) => (s2.cmdrs || []).map((c2) => c2.name)).filter(Boolean) : [];
+      const r2 = await api("ask", { question, commanders });
+      setBusy(false);
+      if (r2.answer) {
+        setAnswer(r2.answer);
+        say(r2.answer);
+      } else setErr(String(r2.error || "NO ANSWER").toUpperCase());
+    };
+    const start = (e2) => {
+      e2.preventDefault();
+      if (!SpeechRec || busy || listening) return;
+      try {
+        if (window.speechSynthesis) speechSynthesis.cancel();
+      } catch (e3) {
+      }
+      heard.current = "";
+      setQ("");
+      setErr("");
+      setAnswer("");
+      const r2 = new SpeechRec();
+      r2.lang = "en-US";
+      r2.interimResults = true;
+      r2.continuous = true;
+      r2.onresult = (ev) => {
+        let t2 = "";
+        for (let k2 = 0; k2 < ev.results.length; k2++) t2 += ev.results[k2][0].transcript;
+        heard.current = t2;
+        setQ(t2);
+      };
+      r2.onerror = (ev) => {
+        setListening(false);
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") setErr("ALLOW THE MICROPHONE, OR TYPE THE QUESTION");
+      };
+      r2.onend = () => {
+        setListening(false);
+        rec.current = null;
+        if (heard.current.trim().length >= 3) send(heard.current);
+      };
+      rec.current = r2;
+      try {
+        r2.start();
+        setListening(true);
+      } catch (e3) {
+        setListening(false);
+      }
+    };
+    const stop = () => {
+      try {
+        if (rec.current) rec.current.stop();
+      } catch (e2) {
+      }
+    };
+    return fe`<div class="nameEdit open" onPointerDown=${(e2) => {
+      if (e2.target === e2.currentTarget) set({ ask: false });
+    }}>
+    <div class="nameEditBar askBar">
+      <span class="lbl" style="flex:1 1 0">ASK THE JUDGE</span>
+      <button class="textBtn" style="height:40px" onClick=${() => set({ ask: false })}>CLOSE</button>
+      ${SpeechRec && fe`<button class=${"goldBtn goldTex askHold" + (listening ? " on" : "")} disabled=${busy}
+        onPointerDown=${start} onPointerUp=${stop} onPointerCancel=${stop} onPointerLeave=${stop} onContextMenu=${(e2) => e2.preventDefault()}>${listening ? "LISTENING\u2026 LET GO TO ASK" : "HOLD TO ASK"}</button>`}
+      <div style="display:flex;gap:10px;width:100%">
+        <input class="boxIn" type="text" maxlength="500" autocomplete="off" aria-label="Question" placeholder=${SpeechRec ? "or type a rules question" : "Type a rules question"} value=${q2}
+          onInput=${(e2) => setQ(e2.target.value)} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") send(q2);
+    }} />
+        <button class="smallBtn" disabled=${busy} onClick=${() => send(q2)}>ASK</button>
+      </div>
+      ${busy && fe`<span class="sub" style="width:100%">THINKING…</span>`}
+      ${answer && fe`<div class="askAnswer">${answer}</div>`}
+      ${answer && fe`<span class="hint" style="width:100%">An AI judge can be wrong, especially about exact card text. For anything that decides the game, check the card's rulings.</span>`}
+      <span class="err" style="width:100%">${err}</span>
+    </div>
+  </div>`;
+  }
+  function TvButton({ x: x2, y: y2, onPair }) {
+    const st = useStore();
+    const [busy, setBusy] = G(false);
+    const tap = async () => {
+      if (!st.pairedTv) return onPair();
+      setBusy(true);
+      const e2 = await castToTv("");
+      setBusy(false);
+      toast(e2 || "On the TV now");
+    };
+    return fe`<button class=${"tvBtn" + (st.pairedTv ? " paired" : "") + (busy ? " busy" : "")} aria-label=${st.pairedTv ? "Show on TV " + st.pairedTv : "Pair a TV"} style=${`left:${x2}px;top:${y2}px`} onClick=${tap}>
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="1.5"></rect><path d="M8 21h8M12 17v4"></path></svg>
+  </button>`;
   }
   var KNOWN_COUNTERS = "+1/+1,-1/-1,loyalty,defense,shield,stun,finality,charge,time,lore,level,oil,quest,storage,fade,age,ticket,bounty,blood,aegis,aim,arrow,arrowhead,awakening,blaze,bloodline,book,brain,bribery,brick,burden,cage,carrion,coin,collection,component,contested,corpse,corruption,credit,croak,crystal,cube,currency,death,delay,depletion,descent,despair,devotion,divinity,doom,dream,echo,egg,elixir,ember,enlightened,eon,eyeball,eyestalk,fate,feather,fetch,filibuster,flame,flood,foreshadow,fungus,fury,fuse,gem,ghostform,glyph,gold,growth,hack,harmony,hatching,hatchling,healing,hit,hone,hoofprint,hope,hour,hourglass,hunger,ice,incarnation,income,infection,influence,ingenuity,intel,intervention,invitation,isolation,javelin,judgment,ki,kick,knickknack,knowledge,landmark,luck,magnet,manabond,manifestation,mannequin,matrix,mine,mining,mire,music,muster,necrodermis,net,night,omen,ore,page,pain,palliation,paralyzation,pause,petal,petrification,phylactery,phyresis,pin,plague,plot,polyp,pressure,prey,pupa,rejection,reprieve,rev,revival,ribbon,ritual,rope,rust,scream,scroll,shell,shred,silver,sleep,sleight,slime,slumber,soot,soul,spark,spite,spore,stash,story,strife,study,supply,suspect,takeover,task,theft,tide,tower,training,trap,treasure,unity,unlock,valor,velocity,verse,vitality,void,volatile,vortex,vow,voyage,wage,winch,wind,wish,wreck,flying,first strike,double strike,deathtouch,hexproof,indestructible,lifelink,menace,reach,trample,vigilance,haste".split(",");
   function CounterSearch({ seat, onPick }) {
@@ -1415,8 +2428,17 @@
     const iu = c2.image_uris || c2.card_faces && c2.card_faces[0] && c2.card_faces[0].image_uris || {};
     return { name: c2.name, art: iu.art_crop || "", image: iu.normal || iu.large || "" };
   };
-  function CmdrSearch({ onPick, onRemove }) {
+  function CmdrSearch({ onPick, onRemove, autoFocus }) {
     const [q2, setQ] = G("");
+    const inRef = Q(null);
+    J(() => {
+      if (autoFocus && inRef.current) {
+        try {
+          inRef.current.focus();
+        } catch (e2) {
+        }
+      }
+    }, []);
     const [hits, setHits] = G([]);
     const [state, setState] = G("idle");
     J(() => {
@@ -1467,7 +2489,7 @@
     };
     const msg = { busy: "SEARCHING SCRYFALL\u2026", none: "NO COMMANDERS MATCH", offline: PREVIEW ? "THIS PREVIEW CAN'T REACH SCRYFALL. THE LIVE APP SEARCHES IT AS YOU TYPE." : "CAN'T REACH SCRYFALL. USE ADDS THE NAME AS TYPED." }[state];
     return fe`<div class="col" style="gap:12px;padding-top:16px">
-    <div style="display:flex;gap:12px"><input class="boxIn" type="text" aria-label="Commander name" placeholder="Search commanders" value=${q2} onInput=${(e2) => setQ(e2.target.value)} onKeyDown=${(e2) => {
+    <div style="display:flex;gap:12px"><input class="boxIn" ref=${inRef} type="text" aria-label="Commander name" placeholder="Search commanders" autocomplete="off" autocorrect="off" spellcheck=${false} value=${q2} onInput=${(e2) => setQ(e2.target.value)} onKeyDown=${(e2) => {
       if (e2.key === "Enter") hits[0] ? onPick(hits[0]) : useTyped();
     }} />
       <button class="smallBtn" disabled=${!q2.trim()} onClick=${useTyped}>USE</button></div>
@@ -1493,18 +2515,18 @@
     const up = MTG.upNext(g2);
     const nextSeat = up.seat;
     return fe`<${Stage} turnPortrait minRatio=${1.3} render=${(W2, H2) => {
-      const quads = quadsFor(n2, W2, H2);
+      const quads = slotsFor(MTG.planOf(g2), W2, H2, true);
       return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
     ${page === 0 ? fe`
       ${quads.map((q2, i2) => fe`<${TvSeat} key=${i2} g=${g2} i=${i2} q=${q2} />`)}
       <${Motes} g=${g2} quads=${quads} W=${W2} H=${H2} />
-      ${n2 > 1 && fe`<div style=${`position:absolute;left:${W2 / 2}px;top:${H2 / 2}px;width:300px;height:0;margin-left:-150px;z-index:12`}>
-        <div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</span></div>
+      ${n2 > 1 && fe`<div style=${`position:absolute;left:${quads.spot.x}px;top:${quads.spot.y}px;width:300px;height:0;margin-left:-150px;z-index:12`}>
+        ${TURNS && fe`<div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</span></div>
         <div style="position:absolute;left:0;right:0;top:-32px;height:63px;display:flex;justify-content:center">
           <div id="timerPlate" class=${rem !== null && rem <= 30 ? "low" : ""}>${rem === null ? fe`<span class="s">TURN ${g2.round}</span>` : rem <= 0 ? fe`<span class="s">TIME!</span>` : fe`<span class="t">${fmt(rem)}</span>`}</div>
         </div>
-        ${(nextSeat !== g2.active || up.extra) && fe`<div style="position:absolute;left:-90px;right:-90px;top:44px;display:flex;justify-content:center"><span class="hubTag">NEXT · ${MTG.seatLabel(g2, nextSeat).toUpperCase()}${up.extra ? " \xB7 EXTRA TURN" : ""}</span></div>`}
-        ${g2.code && fe`<div style=${`position:absolute;left:-90px;right:-90px;top:${nextSeat !== g2.active || up.extra ? 86 : 44}px;display:flex;justify-content:center`}><${CodeTag} g=${g2} /></div>`}
+        ${(nextSeat !== g2.active || up.extra) && fe`<div style="position:absolute;left:-90px;right:-90px;top:44px;display:flex;justify-content:center"><span class="hubTag">NEXT · ${MTG.seatLabel(g2, nextSeat).toUpperCase()}${up.extra ? " \xB7 EXTRA TURN" : ""}</span></div>`}`}
+        ${g2.code && fe`<div style=${`position:absolute;left:-90px;right:-90px;top:${!TURNS ? -18 : nextSeat !== g2.active || up.extra ? 86 : 44}px;display:flex;justify-content:center`}><${CodeTag} g=${g2} /></div>`}
       </div>`}
       ${n2 === 1 && g2.code && fe`<div style="position:absolute;top:34px;right:44px;z-index:12"><${CodeTag} g=${g2} /></div>`}
     ` : fe`<${TvCommanders} g=${g2} />`}
@@ -1526,7 +2548,7 @@
       }
       prev.current = s2.life;
     }, [s2.life]);
-    const active = g2.seats.length > 1 && g2.active === i2 && !s2.out;
+    const active = TURNS && g2.seats.length > 1 && g2.active === i2 && !s2.out;
     const dead = MTG.isDead(g2, i2);
     const art = s2.cmdrs[0] && (s2.cmdrs[0].art || s2.cmdrs[0].image);
     const chips = [];
@@ -1545,12 +2567,14 @@
     });
     if (g2.settings.commander && s2.tax > 0) chips.push(fe`<div class="chip"><em>TAX</em><b>${s2.tax}</b></div>`);
     const narrowTop = !q2.wide;
+    const tint = MTG.seatColor(g2, i2);
     return fe`<div class=${"seat tvSeat" + (active ? " active" : "") + (dead ? " dead" : "")} style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}>
     <div class="seatArt" style=${art ? { backgroundImage: `url("${art}")` } : null}></div>
     <div class="seatShade" aria-hidden="true"></div>
+    ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
-    <div style=${`position:absolute;top:30px;${narrowTop ? "left:44px;right:44px" : "left:60px;width:520px"};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
-      <div class="pName">${MTG.seatLabel(g2, i2).toUpperCase()}</div>
+    <div class="nameBand tv"><span>${s2.icon ? s2.icon + " " : ""}${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>
+    <div style=${`position:absolute;top:84px;${narrowTop ? "left:44px;right:44px" : "left:60px;width:520px"};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
       <div class="cmdName" style="max-width:100%">${s2.cmdrs.map((c2) => c2.name).join(" \xB7 ")}</div>
     </div>
     <div style="position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;z-index:2">
@@ -1570,7 +2594,7 @@
     <div class="cmdrRow">${g2.seats.map((s2, i2) => {
       const c2 = s2.cmdrs[0];
       const img = c2 && (c2.image || c2.art);
-      const a2 = g2.active === i2;
+      const a2 = TURNS && g2.active === i2;
       return fe`<div class=${"cmdrCol" + (a2 ? " active" : "")}><div class="cmdrCard">${img ? fe`<img alt="" src=${img} />` : fe`<div style="position:absolute;right:0;bottom:16px;left:0;text-align:center;font-size:10px;letter-spacing:0.18em;color:#5E574B">NO COMMANDER SET</div>`}</div>
         <div class="cn">${c2 ? c2.name : "\u2014"}</div><div class="pn">${MTG.seatLabel(g2, i2).toUpperCase()}${a2 ? " \xB7 THEIR TURN" : ""}</div></div>`;
     })}</div>
@@ -1589,7 +2613,7 @@
       const motes = [];
       const spawn = (m2, fresh) => {
         const { g: G2, quads: Q2 } = live.current;
-        const c2 = Q2[G2.active];
+        const c2 = TURNS ? Q2[G2.active] : null;
         if (c2 && G2.seats.length > 1 && Math.random() < 0.45) {
           m2.x = c2.x + Math.random() * c2.w;
           m2.y = c2.y + (fresh ? Math.random() : 0.75 + Math.random() * 0.25) * c2.h;
@@ -1677,13 +2701,21 @@
         connect(initial.toUpperCase());
       }
     }, []);
+    J(() => {
+      if (!PREVIEW) tvRegister();
+    }, []);
     if (st.game && (st.role === "tv" || st.role === "spectator")) return fe`<${Tv} g=${st.game} />`;
     return fe`<div class="tbl screen">
     <div class="tblBlur" aria-hidden="true"></div>
     <${Title} sub="TV DISPLAY" />
     <div class="card mgrCard frame9"><div class="cardBody">
+      <div class="col ruled" style="align-items:center;gap:8px;padding:6px 0 22px">
+        <span class="lbl">THIS TV'S CODE</span>
+        <span class="bigCode">${st.tvId || "\xB7\xB7\xB7\xB7"}</span>
+        <span class="sub" style="text-align:center;line-height:1.6">${st.tvId ? "ON THE TABLET, TAP THE TV BUTTON AND ENTER THIS CODE ONCE. AFTER THAT, ONE TAP SENDS ANY GAME HERE." : st.conn ? "GETTING A CODE\u2026" : "CONNECTING\u2026"}</span>
+      </div>
       <div class="col ruled" style="gap:14px;padding:14px 0 22px">
-        <label class="lbl" for="tvcode">GAME CODE</label>
+        <label class="lbl" for="tvcode">OR ENTER A GAME CODE</label>
         <input id="tvcode" class="field code" maxlength="6" autocomplete="off" placeholder="ABC123" value=${code} onInput=${(e2) => setCode(e2.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))} onKeyDown=${(e2) => {
       if (e2.key === "Enter") connect();
     }} />
@@ -1719,10 +2751,12 @@
     else if (r2.name === "game" && st.game) view = st.role === "player" ? fe`<${PlayerView} />` : fe`<${Table} />`;
     else if (r2.name === "watch") view = fe`<${Watch} />`;
     else if (r2.name === "host") view = fe`<${Host} />`;
+    else if (r2.name === "players") view = fe`<${Players} />`;
+    else if (r2.name === "player") view = fe`<${Profile} k=${decodeURIComponent(r2.arg)} />`;
     else if (r2.name === "join") view = fe`<${Join} initial=${r2.arg} />`;
     else if (st.game && (st.role === "local" || st.role === "host")) view = fe`<${Table} />`;
     else view = fe`<${Setup} />`;
-    return fe`${view}<div id="toast" class=${st.toast ? "show" : ""} role="status">${st.toast}</div>`;
+    return fe`${view}<${NameEditor} /><${CmdrPicker} /><${AskPanel} /><div id="toast" class=${st.toast ? "show" : ""} role="status">${st.toast}</div>`;
   }
   if (S2.game && (S2.role === "local" || S2.role === "host") && S2.route.name === "setup" && !location.hash) S2.route = { name: "game", arg: "" };
   M(fe`<${App} />`, document.getElementById("app"));
