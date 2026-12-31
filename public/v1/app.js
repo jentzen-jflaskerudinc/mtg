@@ -30,6 +30,9 @@ const S = {
   tvMirror: false,     // preview: show the TV view of the local game
   nameEdit: -1,        // seat whose name is being typed in the name editor
   cmdrPick: -1,        // seat picking a commander from the quick search
+  tvId: '',            // on the TV page: this TV's own code
+  cast: false,         // on the TV page: the game on screen was sent here by a tablet
+  pairedTv: store.get('pairedTv', ''), // on the tablet: the TV this device sends games to
 };
 const subs = new Set();
 const set = (patch) => { Object.assign(S, patch); subs.forEach((f) => f()); };
@@ -93,8 +96,9 @@ const net = {
   },
   // after a reconnect, re-attach to whatever game this device is part of
   rejoin() {
+    if (wantsTv()) tvRegister(); // the server puts a TV straight back on the game it was sent
     const g = S.game;
-    if (!g || !g.code) return;
+    if (!g || !g.code || S.cast) return;
     if ((S.role === 'host' || S.role === 'local') && S.hostToken) {
       this.ws.send(JSON.stringify({ t: 'host', code: g.code, hostToken: S.hostToken }));
       if (S.role === 'local') this.ws.send(JSON.stringify({ t: 'sync', game: g }));
@@ -103,6 +107,30 @@ const net = {
     }
   },
 };
+
+// ---------- paired TV ----------
+const wantsTv = () => IS_TV || S.route.name === 'tv';
+function tvRegister() {
+  const m = { t: 'tv', id: store.get('tvId', ''), secret: store.get('tvSecret', '') };
+  if (net.ws && net.ws.readyState === 1) net.ws.send(JSON.stringify(m)); else net.start();
+}
+// tablet: send this game to the paired TV (or pair with `code` first). Returns '' or an error to show.
+async function castToTv(code) {
+  const tv = String(code || S.pairedTv || '').toUpperCase();
+  if (tv.length !== 4) return 'ENTER THE 4-CHARACTER TV CODE';
+  if (PREVIEW) return 'TVS CONNECT ON THE LIVE APP';
+  if (!S.game || !S.game.code) return "CAN'T REACH THE SERVER";
+  const r = await net.ask({ t: 'cast', tv }, ['cast']);
+  if (r.t !== 'cast') return "CAN'T REACH THE SERVER";
+  if (!r.ok) return /not on the TV page/i.test(r.error || '') ? `TV ${tv} ISN'T ON THE TV PAGE` : String(r.error || 'COULD NOT REACH THE TV').toUpperCase();
+  if (tv !== S.pairedTv) { store.set('pairedTv', tv); set({ pairedTv: tv }); }
+  return '';
+}
+function forgetTv() {
+  if (S.pairedTv && S.game && S.game.code) net.send({ t: 'cast', tv: S.pairedTv, stop: true });
+  store.del('pairedTv');
+  set({ pairedTv: '' });
+}
 
 function onServer(m) {
   for (const w of net.waiters.slice()) {
@@ -114,6 +142,13 @@ function onServer(m) {
     const patch = { game: m.game };
     if (typeof m.seat === 'number') patch.seat = m.seat;
     set(patch);
+  } else if (m.t === 'tv' && m.id) {
+    store.set('tvId', m.id); store.set('tvSecret', m.secret || '');
+    set({ tvId: m.id });
+  } else if (m.t === 'show' && m.game && wantsTv()) {
+    // a paired tablet sent its game to this TV
+    store.del('joined');
+    set({ game: m.game, role: 'tv', seat: -1, cast: true, clockOffset: (m.now || Date.now()) - Date.now() });
   } else if (m.t === 'error' && m.error) {
     toast(m.error);
   } else if (m.t === 'sat' && typeof m.seat === 'number') {
@@ -165,7 +200,7 @@ async function joinGame(code, password, as) {
   if (r.t !== 'joined') return r.error === 'offline' || r.error === 'timeout' ? "CAN'T REACH THE SERVER" : String(r.error || 'COULD NOT JOIN').toUpperCase();
   store.set('pw.' + code, password || '');
   store.set('joined', { code, as });
-  set({ game: r.game, role: r.role, seat: typeof r.seat === 'number' ? r.seat : -1, clockOffset: (r.now || Date.now()) - Date.now() });
+  set({ game: r.game, role: r.role, cast: false, seat: typeof r.seat === 'number' ? r.seat : -1, clockOffset: (r.now || Date.now()) - Date.now() });
   go(r.role === 'player' ? 'game' : 'watch');
   return '';
 }
@@ -173,7 +208,7 @@ function leaveGame() {
   if (S.game && S.game.code && S.role !== 'local' && S.role !== 'host') net.send({ t: 'leave' });
   if (S.role === 'host' || S.role === 'local') net.send({ t: 'end' });
   store.del('game'); store.del('joined');
-  set({ game: null, role: null, seat: -1, hostToken: null, tvMirror: false });
+  set({ game: null, role: null, seat: -1, hostToken: null, tvMirror: false, cast: false });
   go(IS_TV ? 'tv' : 'setup');
 }
 
@@ -600,18 +635,20 @@ function Table() {
   const timerOn = g.settings.timerOn;
   const vp = useViewport();
   const { drag, handlers } = useSeatDrag(n);
+  const [menuTab, setMenuTab] = useState('');
   return html`<${Stage} turnPortrait minRatio=${1.25} render=${(W, H) => {
     const quads = quadsFor(n, W, H);
     return html`<div class="tbl dragTbl" ...${handlers} style=${`position:relative;width:${W}px;height:${H}px;overflow:hidden`}>
     ${quads.map((q, i) => html`<${Seat} key=${i} g=${g} i=${i} q=${q} canEdit=${true} mark=${!drag ? '' : drag.from === i ? 'dragFrom' : drag.over === i ? 'dragOver' : ''} showActive=${TURNS && n > 1 && g.active === i && !MTG.isDead(g, i)} onMenu=${setMenu} />`)}
     ${TURNS && n > 1 && html`<${EndTurn} g=${g} x=${W / 2} y=${H / 2} enabled=${true} />`}
     ${TURNS && n === 1 && timerOn && html`<${SoloClock} g=${g} />`}
+    ${!PREVIEW && !TURNS && html`<${TvButton} x=${n === 1 ? W - 70 : W / 2} y=${n === 1 ? 70 : H / 2} onPair=${() => { setMenuTab('host'); setMenu(0); }} />`}
     ${PREVIEW && html`<${PreviewBar} />`}
   </div>`;
   }} />
   ${drag && html`<div class="sitBanner">DROP ON ANOTHER SEAT TO SWAP PLACES</div>
     <div class="dragGhost" style=${`left:${drag.x}px;top:${drag.y}px`}>${MTG.seatLabel(g, drag.from).toUpperCase()}</div>`}
-  ${menu >= 0 && html`<${Menu} g=${g} i=${menu} rot=${vp.h > vp.w ? 0 : seatRot(n, menu)} isHost=${true} onClose=${() => setMenu(-1)} />`}`;
+  ${menu >= 0 && html`<${Menu} g=${g} i=${menu} start=${menuTab} rot=${menuTab ? 0 : vp.h > vp.w ? 0 : seatRot(n, menu)} isHost=${true} onClose=${() => { setMenu(-1); setMenuTab(''); }} />`}`;
 }
 // Hold a seat for half a second, then drag it onto another seat: the two players swap places
 // (life, commanders, counters and damage all travel with them).
@@ -752,9 +789,9 @@ function Waiting({ text }) {
 
 // ---------- menu ----------
 const HEAD = { '': 'MENU', add: 'COMMANDER', search: 'COMMANDER', cmd: 'COMMANDER DAMAGE', ctr: 'COUNTERS', status: 'STATUS', extra: 'EXTRA TURNS', timer: 'TURN TIMER', host: 'HOSTED GAME' };
-function Menu({ g, i, rot, isHost, onClose, onView }) {
+function Menu({ g, i, rot, isHost, onClose, onView, start }) {
   const st = useStore();
-  const [tab, setTab] = useState('');
+  const [tab, setTab] = useState(start || '');
   const [pick, setPick] = useState(false);
   const [custom, setCustom] = useState('');
   const [confirm, setConfirm] = useState('');
@@ -940,6 +977,7 @@ function HostPanel({ g }) {
   };
   const setRoom = (p) => net.send({ t: 'room', ...p });
   return html`<div class="col" style="gap:10px;padding-top:12px">
+    <${TvPair} />
     <div class="col ruled" style="align-items:center;gap:8px;padding:8px 0 22px">
       <span class="sub">${local ? 'TV CODE' : 'GAME CODE'}</span>
       <span class="bigCode">${g.code}</span>
@@ -960,6 +998,46 @@ function HostPanel({ g }) {
         <${Switch} label="Spectators" on=${g.spectators} onToggle=${() => setRoom({ spectators: !g.spectators })} /></div>
       <div class="hint">${g.seats.filter((x) => x.owner).length} of ${g.seats.length} seats taken from phones${st.conn ? '' : ' · reconnecting…'}</div>`}
   </div>`;
+}
+
+// Pair with a TV once (its 4-character code is on the TV page), then SHOW ON TV sends the game there.
+function TvPair() {
+  const st = useStore();
+  const [code, setCode] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const run = async (c) => { setBusy(true); setMsg(''); const e = await castToTv(c); setBusy(false); setMsg(e || 'ON THE TV NOW'); if (!e) setCode(''); };
+  return html`<div class="col ruled" style="gap:10px;padding:4px 0 18px">
+    ${st.pairedTv ? html`
+      <button class="goldBtn goldTex" style="height:64px;font-size:19px" disabled=${busy} onClick=${() => run('')}>SHOW ON TV · ${st.pairedTv}</button>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span class=${/NOW$/.test(msg) ? 'subGold' : 'err'}>${msg}</span>
+        <button class="textBtn" onClick=${() => { forgetTv(); setMsg(''); }}>FORGET THIS TV</button>
+      </div>` : html`
+      <span class="lbl">PAIR A TV</span>
+      <span class="hint">Open ${location.host}/v1/tv on the TV. Type the TV's 4-character code here once; after that one tap sends any game to it.</span>
+      <div style="display:flex;gap:12px">
+        <input class="boxIn" type="text" aria-label="TV code" placeholder="TV CODE" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck=${false} style="text-transform:uppercase;letter-spacing:0.3em;text-align:center" value=${code}
+          onInput=${(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4))} onKeyDown=${(e) => { if (e.key === 'Enter') run(code); }} />
+        <button class="smallBtn" disabled=${busy || code.length !== 4} onClick=${() => run(code)}>PAIR</button>
+      </div>
+      <span class="err">${msg}</span>`}
+  </div>`;
+}
+// the TV button in the middle of the table: one tap sends the game to the paired TV; unpaired, it opens pairing
+function TvButton({ x, y, onPair }) {
+  const st = useStore();
+  const [busy, setBusy] = useState(false);
+  const tap = async () => {
+    if (!st.pairedTv) return onPair();
+    setBusy(true);
+    const e = await castToTv('');
+    setBusy(false);
+    toast(e || 'On the TV now');
+  };
+  return html`<button class=${'tvBtn' + (st.pairedTv ? ' paired' : '') + (busy ? ' busy' : '')} aria-label=${st.pairedTv ? 'Show on TV ' + st.pairedTv : 'Pair a TV'} style=${`left:${x}px;top:${y}px`} onClick=${tap}>
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="1.5"></rect><path d="M8 21h8M12 17v4"></path></svg>
+  </button>`;
 }
 
 // Counter lookup: every counter type printed on Magic cards, plus whatever Scryfall finds in card text.
@@ -1220,13 +1298,19 @@ function TvEntry({ initial }) {
     if (e) { setErr(e); if (/PASSWORD/.test(e)) setNeedPw(true); }
   };
   useEffect(() => { if (initial && initial.length === 6 && !tried.current) { tried.current = true; connect(initial.toUpperCase()); } }, []);
+  useEffect(() => { if (!PREVIEW) tvRegister(); }, []);
   if (st.game && (st.role === 'tv' || st.role === 'spectator')) return html`<${Tv} g=${st.game} />`;
   return html`<div class="tbl screen">
     <div class="tblBlur" aria-hidden="true"></div>
     <${Title} sub="TV DISPLAY" />
     <div class="card mgrCard frame9"><div class="cardBody">
+      <div class="col ruled" style="align-items:center;gap:8px;padding:6px 0 22px">
+        <span class="lbl">THIS TV'S CODE</span>
+        <span class="bigCode">${st.tvId || '····'}</span>
+        <span class="sub" style="text-align:center;line-height:1.6">${st.tvId ? 'ON THE TABLET, TAP THE TV BUTTON AND ENTER THIS CODE ONCE. AFTER THAT, ONE TAP SENDS ANY GAME HERE.' : st.conn ? 'GETTING A CODE…' : 'CONNECTING…'}</span>
+      </div>
       <div class="col ruled" style="gap:14px;padding:14px 0 22px">
-        <label class="lbl" for="tvcode">GAME CODE</label>
+        <label class="lbl" for="tvcode">OR ENTER A GAME CODE</label>
         <input id="tvcode" class="field code" maxlength="6" autocomplete="off" placeholder="ABC123" value=${code} onInput=${(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))} onKeyDown=${(e) => { if (e.key === 'Enter') connect(); }} />
         <span class="sub">THE CODE IS IN THE MENU UNDER TV DISPLAY OR HOSTED GAME</span>
       </div>

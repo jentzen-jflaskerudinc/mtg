@@ -156,6 +156,44 @@ function client() {
   await sleep(80);
   check("phones can't take seats in a local game", ph.last('error'));
 
+  // ---- paired TV ----
+  const set1 = await client();
+  set1.send({ t: 'tv' });
+  await sleep(80);
+  const reg = set1.last('tv');
+  check('TV page gets a 4-character TV code', reg && /^[A-Z0-9]{4}$/.test(reg.id) && reg.secret);
+  const tablet = await client();
+  tablet.send({ t: 'cast', tv: reg.id });
+  await sleep(80);
+  check("can't send to a TV without a game", tablet.last('cast') && tablet.last('cast').ok === false);
+  tablet.send({ t: 'create', mode: 'hosted', game: MTG.newGame({ players: 2 }, { mode: 'hosted' }), password: 'secret' });
+  await sleep(100);
+  tablet.send({ t: 'cast', tv: 'ZZZ9' });
+  await sleep(80);
+  check('sending to an unknown TV fails', tablet.last('cast').ok === false);
+  tablet.send({ t: 'cast', tv: reg.id });
+  await sleep(100);
+  check('paired TV is sent the game, password or not', tablet.last('cast').ok === true && set1.last('show') && set1.last('show').game.code === tablet.last('created').code);
+  tablet.send({ t: 'act', a: { type: 'life', seat: 0, d: -7 } });
+  await sleep(100);
+  check('TV follows the game it was sent', set1.game.seats[0].life === 33);
+  set1.send({ t: 'act', a: { type: 'life', seat: 0, d: -7 } });
+  await sleep(80);
+  check("TV can't change the game", tablet.game.seats[0].life === 33);
+  set1.ws.close();
+  await sleep(80);
+  const set2 = await client();
+  set2.send({ t: 'tv', id: reg.id, secret: reg.secret });
+  await sleep(100);
+  check('TV keeps its code and its game after a reload', set2.last('tv').id === reg.id && set2.last('show') && set2.last('show').game.seats[0].life === 33);
+  const thief = await client();
+  thief.send({ t: 'tv', id: reg.id, secret: 'not-the-right-secret-at-all' });
+  await sleep(80);
+  check("another device can't take over a TV code", thief.last('tv') && thief.last('tv').id !== reg.id);
+  tablet.send({ t: 'cast', tv: reg.id, stop: true });
+  await sleep(80);
+  check('host can take the game off the TV', !!set2.last('kicked'));
+
   console.log(`\n${pass}/${pass + fail} passed`);
   process.exit(fail ? 1 : 0);
 })();

@@ -4,6 +4,7 @@
  * Every game has a 6-character code. Two kinds of room:
  *   local  — the tablet runs the game (works offline) and pushes its state here so a TV can mirror it.
  *   hosted — the server runs the game with the shared engine; phones join a seat, others spectate.
+ * A TV on /v1/tv registers a short TV code; a tablet paired with that code can send its game there.
  * The legacy app (/, /tv, /tv2, /tablet) is untouched and keeps its own socket.
  */
 const crypto = require('crypto');
@@ -16,6 +17,9 @@ const MAX_ROOMS = 500;
 function attachV1(server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const rooms = new Map(); // code -> { code, mode, game, password, hostToken, clients:Set, touched }
+
+  const tvs = new Map(); // TV code -> { id, secret, sockets:Set, cast: room code being shown or '' , touched }
+  const MAX_TVS = 2000;
 
   const now = () => Date.now();
   const send = (ws, o) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o)); };
@@ -45,6 +49,24 @@ function attachV1(server) {
     const ok = (c) => /^[A-Z0-9]{6}$/.test(c) && !rooms.has(c);
     if (wanted && ok(String(wanted).toUpperCase())) return String(wanted).toUpperCase();
     for (let i = 0; i < 50; i++) { const c = MTG.makeCode(() => crypto.randomInt(1e9) / 1e9); if (ok(c)) return c; }
+    return null;
+  }
+
+  // put a registered TV's sockets into a room, no password needed: the host sent the game there
+  function showOnTv(tv, room) {
+    tv.cast = room.code;
+    tv.touched = now();
+    for (const c of tv.sockets) {
+      enter(c, room, 'tv', -1);
+      send(c, { t: 'show', game: view(room), now: now() });
+    }
+  }
+  function freeTvId() {
+    for (let i = 0; i < 200; i++) {
+      let c = '';
+      for (let k = 0; k < 4; k++) c += MTG.CODE_CHARS[crypto.randomInt(MTG.CODE_CHARS.length)];
+      if (!tvs.has(c)) return c;
+    }
     return null;
   }
 
@@ -105,6 +127,53 @@ function attachV1(server) {
         enter(ws, room, 'host', -1);
         send(ws, { t: 'state', game: view(room), now: now() });
         return;
+      }
+      case 'tv': {
+        // a TV page announcing itself; it keeps the same code across reloads by sending back its id + secret
+        let id = String(m.id || '').toUpperCase(), secret = String(m.secret || '').slice(0, 80);
+        let tv = /^[A-Z0-9]{4}$/.test(id) && secret.length >= 16 ? tvs.get(id) : null;
+        if (tv && !same(tv.secret, secret)) { tv = null; id = ''; } // someone else holds that code
+        if (!tv) {
+          if (!/^[A-Z0-9]{4}$/.test(id) || secret.length < 16 || tvs.has(id)) {
+            if (tvs.size >= MAX_TVS) return send(ws, { t: 'error', error: 'Server is full, try again later' });
+            id = freeTvId();
+            if (!id) return send(ws, { t: 'error', error: 'Could not make a TV code' });
+            secret = crypto.randomBytes(18).toString('hex');
+          }
+          tv = { id, secret, sockets: new Set(), cast: '', touched: now() };
+          tvs.set(id, tv);
+        }
+        if (ws.tv && ws.tv !== tv) ws.tv.sockets.delete(ws);
+        ws.tv = tv;
+        tv.sockets.add(ws);
+        tv.touched = now();
+        send(ws, { t: 'tv', id: tv.id, secret: tv.secret });
+        // back after a reload or a dropped connection: carry on showing the game it was sent
+        const room = tv.cast && rooms.get(tv.cast);
+        if (room) showOnTv(tv, room); else tv.cast = '';
+        return;
+      }
+      case 'tvpeek': {
+        const tv = tvs.get(String(m.tv || '').toUpperCase());
+        return send(ws, { t: 'tvpeek', online: !!tv && [...tv.sockets].some((c) => c.readyState === WebSocket.OPEN) });
+      }
+      case 'cast': {
+        // the tablet (host) sends its game to a paired TV, or takes it off again
+        const room = ws.room;
+        if (!room || ws.role !== 'host') return send(ws, { t: 'cast', ok: false, error: 'Start a game first' });
+        const tv = tvs.get(String(m.tv || '').toUpperCase());
+        const online = !!tv && [...tv.sockets].some((c) => c.readyState === WebSocket.OPEN);
+        if (m.stop) {
+          if (tv && tv.cast === room.code) {
+            tv.cast = '';
+            for (const c of tv.sockets) if (c.room === room) { send(c, { t: 'kicked', error: 'Taken off the TV' }); leave(c); }
+          }
+          return send(ws, { t: 'cast', ok: true, stopped: true });
+        }
+        if (!online) return send(ws, { t: 'cast', ok: false, error: 'That TV is not on the TV page' });
+        showOnTv(tv, room);
+        broadcast(room);
+        return send(ws, { t: 'cast', ok: true });
       }
       case 'peek': {
         const room = rooms.get(String(m.code || '').toUpperCase());
@@ -208,6 +277,7 @@ function attachV1(server) {
       case 'leave': {
         const room = ws.room;
         if (room && ws.role === 'player') room.game.seats.forEach((s) => { if (s.owner === ws.clientId) s.owner = null; });
+        if (ws.tv && room && ws.tv.cast === room.code) ws.tv.cast = ''; // the TV backed out on purpose
         leave(ws);
         return;
       }
@@ -231,7 +301,7 @@ function attachV1(server) {
       if (!m || typeof m !== 'object') return;
       try { onMessage(ws, m); } catch (e) { console.error('v1 message failed', e); }
     });
-    ws.on('close', () => leave(ws));
+    ws.on('close', () => { if (ws.tv) ws.tv.sockets.delete(ws); leave(ws); });
   });
 
   const beat = setInterval(() => {
@@ -242,6 +312,7 @@ function attachV1(server) {
     }
     const cutoff = now() - ROOM_IDLE_MS;
     for (const [code, room] of rooms) if (room.clients.size === 0 && room.touched < cutoff) rooms.delete(code);
+    for (const [id, tv] of tvs) if (tv.sockets.size === 0 && tv.touched < cutoff) tvs.delete(id);
   }, 30000);
   wss.on('close', () => clearInterval(beat));
 

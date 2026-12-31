@@ -256,3 +256,7 @@ html { background: var(--ink) url(../tablet-assets/table-bg.jpg) center / cover 
 /* quick add commander */
 .addCmdr { margin-top: 4px; height: 44px; padding: 0 18px; border: 1px dashed rgba(201,162,39,0.7); border-radius: 22px; background: rgba(8,8,10,0.6); color: var(--gold); font-family: inherit; font-size: 13px; font-weight: 700; letter-spacing: 0.16em; }
 .cmdrBar { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+/* TV button in the middle of the table */
+.tvBtn { position: absolute; z-index: 12; width: 68px; height: 68px; margin: -34px 0 0 -34px; padding: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; border: 1px solid var(--edge); background: rgba(8,8,10,0.92); color: var(--muted); box-shadow: 0 4px 16px rgba(0,0,0,0.8); }
+.tvBtn.paired { color: var(--gold); border-color: var(--gold-deep); }
+.tvBtn.busy { opacity: 0.5; }

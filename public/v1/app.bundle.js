@@ -413,8 +413,14 @@
     // preview: show the TV view of the local game
     nameEdit: -1,
     // seat whose name is being typed in the name editor
-    cmdrPick: -1
+    cmdrPick: -1,
     // seat picking a commander from the quick search
+    tvId: "",
+    // on the TV page: this TV's own code
+    cast: false,
+    // on the TV page: the game on screen was sent here by a tablet
+    pairedTv: store.get("pairedTv", "")
+    // on the tablet: the TV this device sends games to
   };
   var subs = /* @__PURE__ */ new Set();
   var set = (patch) => {
@@ -519,8 +525,9 @@
     },
     // after a reconnect, re-attach to whatever game this device is part of
     rejoin() {
+      if (wantsTv()) tvRegister();
       const g2 = S2.game;
-      if (!g2 || !g2.code) return;
+      if (!g2 || !g2.code || S2.cast) return;
       if ((S2.role === "host" || S2.role === "local") && S2.hostToken) {
         this.ws.send(JSON.stringify({ t: "host", code: g2.code, hostToken: S2.hostToken }));
         if (S2.role === "local") this.ws.send(JSON.stringify({ t: "sync", game: g2 }));
@@ -529,6 +536,31 @@
       }
     }
   };
+  var wantsTv = () => IS_TV || S2.route.name === "tv";
+  function tvRegister() {
+    const m2 = { t: "tv", id: store.get("tvId", ""), secret: store.get("tvSecret", "") };
+    if (net.ws && net.ws.readyState === 1) net.ws.send(JSON.stringify(m2));
+    else net.start();
+  }
+  async function castToTv(code) {
+    const tv = String(code || S2.pairedTv || "").toUpperCase();
+    if (tv.length !== 4) return "ENTER THE 4-CHARACTER TV CODE";
+    if (PREVIEW) return "TVS CONNECT ON THE LIVE APP";
+    if (!S2.game || !S2.game.code) return "CAN'T REACH THE SERVER";
+    const r2 = await net.ask({ t: "cast", tv }, ["cast"]);
+    if (r2.t !== "cast") return "CAN'T REACH THE SERVER";
+    if (!r2.ok) return /not on the TV page/i.test(r2.error || "") ? `TV ${tv} ISN'T ON THE TV PAGE` : String(r2.error || "COULD NOT REACH THE TV").toUpperCase();
+    if (tv !== S2.pairedTv) {
+      store.set("pairedTv", tv);
+      set({ pairedTv: tv });
+    }
+    return "";
+  }
+  function forgetTv() {
+    if (S2.pairedTv && S2.game && S2.game.code) net.send({ t: "cast", tv: S2.pairedTv, stop: true });
+    store.del("pairedTv");
+    set({ pairedTv: "" });
+  }
   function onServer(m2) {
     for (const w2 of net.waiters.slice()) {
       if (w2.types.includes(m2.t) || m2.t === "error") {
@@ -543,6 +575,13 @@
       const patch = { game: m2.game };
       if (typeof m2.seat === "number") patch.seat = m2.seat;
       set(patch);
+    } else if (m2.t === "tv" && m2.id) {
+      store.set("tvId", m2.id);
+      store.set("tvSecret", m2.secret || "");
+      set({ tvId: m2.id });
+    } else if (m2.t === "show" && m2.game && wantsTv()) {
+      store.del("joined");
+      set({ game: m2.game, role: "tv", seat: -1, cast: true, clockOffset: (m2.now || Date.now()) - Date.now() });
     } else if (m2.t === "error" && m2.error) {
       toast(m2.error);
     } else if (m2.t === "sat" && typeof m2.seat === "number") {
@@ -596,7 +635,7 @@
     if (r2.t !== "joined") return r2.error === "offline" || r2.error === "timeout" ? "CAN'T REACH THE SERVER" : String(r2.error || "COULD NOT JOIN").toUpperCase();
     store.set("pw." + code, password || "");
     store.set("joined", { code, as });
-    set({ game: r2.game, role: r2.role, seat: typeof r2.seat === "number" ? r2.seat : -1, clockOffset: (r2.now || Date.now()) - Date.now() });
+    set({ game: r2.game, role: r2.role, cast: false, seat: typeof r2.seat === "number" ? r2.seat : -1, clockOffset: (r2.now || Date.now()) - Date.now() });
     go(r2.role === "player" ? "game" : "watch");
     return "";
   }
@@ -605,7 +644,7 @@
     if (S2.role === "host" || S2.role === "local") net.send({ t: "end" });
     store.del("game");
     store.del("joined");
-    set({ game: null, role: null, seat: -1, hostToken: null, tvMirror: false });
+    set({ game: null, role: null, seat: -1, hostToken: null, tvMirror: false, cast: false });
     go(IS_TV ? "tv" : "setup");
   }
   (() => {
@@ -1085,18 +1124,26 @@
     const timerOn = g2.settings.timerOn;
     const vp = useViewport();
     const { drag, handlers } = useSeatDrag(n2);
+    const [menuTab, setMenuTab] = G("");
     return fe`<${Stage} turnPortrait minRatio=${1.25} render=${(W2, H2) => {
       const quads = quadsFor(n2, W2, H2);
       return fe`<div class="tbl dragTbl" ...${handlers} style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
     ${quads.map((q2, i2) => fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${q2} canEdit=${true} mark=${!drag ? "" : drag.from === i2 ? "dragFrom" : drag.over === i2 ? "dragOver" : ""} showActive=${TURNS && n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`)}
     ${TURNS && n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
     ${TURNS && n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
+    ${!PREVIEW && !TURNS && fe`<${TvButton} x=${n2 === 1 ? W2 - 70 : W2 / 2} y=${n2 === 1 ? 70 : H2 / 2} onPair=${() => {
+        setMenuTab("host");
+        setMenu(0);
+      }} />`}
     ${PREVIEW && fe`<${PreviewBar} />`}
   </div>`;
     }} />
   ${drag && fe`<div class="sitBanner">DROP ON ANOTHER SEAT TO SWAP PLACES</div>
     <div class="dragGhost" style=${`left:${drag.x}px;top:${drag.y}px`}>${MTG.seatLabel(g2, drag.from).toUpperCase()}</div>`}
-  ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} rot=${vp.h > vp.w ? 0 : seatRot(n2, menu)} isHost=${true} onClose=${() => setMenu(-1)} />`}`;
+  ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} start=${menuTab} rot=${menuTab ? 0 : vp.h > vp.w ? 0 : seatRot(n2, menu)} isHost=${true} onClose=${() => {
+      setMenu(-1);
+      setMenuTab("");
+    }} />`}`;
   }
   function useSeatDrag(n2) {
     const [drag, setDrag] = G(null);
@@ -1247,9 +1294,9 @@
     <button class="flatLink back" style="width:auto;position:relative;z-index:1" onClick=${leaveGame}><${Chevron} left />BACK</button></div>`;
   }
   var HEAD = { "": "MENU", add: "COMMANDER", search: "COMMANDER", cmd: "COMMANDER DAMAGE", ctr: "COUNTERS", status: "STATUS", extra: "EXTRA TURNS", timer: "TURN TIMER", host: "HOSTED GAME" };
-  function Menu({ g: g2, i: i2, rot, isHost, onClose, onView }) {
+  function Menu({ g: g2, i: i2, rot, isHost, onClose, onView, start }) {
     const st = useStore();
-    const [tab, setTab] = G("");
+    const [tab, setTab] = G(start || "");
     const [pick, setPick] = G(false);
     const [custom, setCustom] = G("");
     const [confirm, setConfirm] = G("");
@@ -1488,6 +1535,7 @@
     };
     const setRoom = (p2) => net.send(__spreadValues({ t: "room" }, p2));
     return fe`<div class="col" style="gap:10px;padding-top:12px">
+    <${TvPair} />
     <div class="col ruled" style="align-items:center;gap:8px;padding:8px 0 22px">
       <span class="sub">${local ? "TV CODE" : "GAME CODE"}</span>
       <span class="bigCode">${g2.code}</span>
@@ -1519,6 +1567,55 @@
         <${Switch} label="Spectators" on=${g2.spectators} onToggle=${() => setRoom({ spectators: !g2.spectators })} /></div>
       <div class="hint">${g2.seats.filter((x2) => x2.owner).length} of ${g2.seats.length} seats taken from phones${st.conn ? "" : " \xB7 reconnecting\u2026"}</div>`}
   </div>`;
+  }
+  function TvPair() {
+    const st = useStore();
+    const [code, setCode] = G("");
+    const [msg, setMsg] = G("");
+    const [busy, setBusy] = G(false);
+    const run = async (c2) => {
+      setBusy(true);
+      setMsg("");
+      const e2 = await castToTv(c2);
+      setBusy(false);
+      setMsg(e2 || "ON THE TV NOW");
+      if (!e2) setCode("");
+    };
+    return fe`<div class="col ruled" style="gap:10px;padding:4px 0 18px">
+    ${st.pairedTv ? fe`
+      <button class="goldBtn goldTex" style="height:64px;font-size:19px" disabled=${busy} onClick=${() => run("")}>SHOW ON TV · ${st.pairedTv}</button>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <span class=${/NOW$/.test(msg) ? "subGold" : "err"}>${msg}</span>
+        <button class="textBtn" onClick=${() => {
+      forgetTv();
+      setMsg("");
+    }}>FORGET THIS TV</button>
+      </div>` : fe`
+      <span class="lbl">PAIR A TV</span>
+      <span class="hint">Open ${location.host}/v1/tv on the TV. Type the TV's 4-character code here once; after that one tap sends any game to it.</span>
+      <div style="display:flex;gap:12px">
+        <input class="boxIn" type="text" aria-label="TV code" placeholder="TV CODE" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck=${false} style="text-transform:uppercase;letter-spacing:0.3em;text-align:center" value=${code}
+          onInput=${(e2) => setCode(e2.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4))} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") run(code);
+    }} />
+        <button class="smallBtn" disabled=${busy || code.length !== 4} onClick=${() => run(code)}>PAIR</button>
+      </div>
+      <span class="err">${msg}</span>`}
+  </div>`;
+  }
+  function TvButton({ x: x2, y: y2, onPair }) {
+    const st = useStore();
+    const [busy, setBusy] = G(false);
+    const tap = async () => {
+      if (!st.pairedTv) return onPair();
+      setBusy(true);
+      const e2 = await castToTv("");
+      setBusy(false);
+      toast(e2 || "On the TV now");
+    };
+    return fe`<button class=${"tvBtn" + (st.pairedTv ? " paired" : "") + (busy ? " busy" : "")} aria-label=${st.pairedTv ? "Show on TV " + st.pairedTv : "Pair a TV"} style=${`left:${x2}px;top:${y2}px`} onClick=${tap}>
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="1.5"></rect><path d="M8 21h8M12 17v4"></path></svg>
+  </button>`;
   }
   var KNOWN_COUNTERS = "+1/+1,-1/-1,loyalty,defense,shield,stun,finality,charge,time,lore,level,oil,quest,storage,fade,age,ticket,bounty,blood,aegis,aim,arrow,arrowhead,awakening,blaze,bloodline,book,brain,bribery,brick,burden,cage,carrion,coin,collection,component,contested,corpse,corruption,credit,croak,crystal,cube,currency,death,delay,depletion,descent,despair,devotion,divinity,doom,dream,echo,egg,elixir,ember,enlightened,eon,eyeball,eyestalk,fate,feather,fetch,filibuster,flame,flood,foreshadow,fungus,fury,fuse,gem,ghostform,glyph,gold,growth,hack,harmony,hatching,hatchling,healing,hit,hone,hoofprint,hope,hour,hourglass,hunger,ice,incarnation,income,infection,influence,ingenuity,intel,intervention,invitation,isolation,javelin,judgment,ki,kick,knickknack,knowledge,landmark,luck,magnet,manabond,manifestation,mannequin,matrix,mine,mining,mire,music,muster,necrodermis,net,night,omen,ore,page,pain,palliation,paralyzation,pause,petal,petrification,phylactery,phyresis,pin,plague,plot,polyp,pressure,prey,pupa,rejection,reprieve,rev,revival,ribbon,ritual,rope,rust,scream,scroll,shell,shred,silver,sleep,sleight,slime,slumber,soot,soul,spark,spite,spore,stash,story,strife,study,supply,suspect,takeover,task,theft,tide,tower,training,trap,treasure,unity,unlock,valor,velocity,verse,vitality,void,volatile,vortex,vow,voyage,wage,winch,wind,wish,wreck,flying,first strike,double strike,deathtouch,hexproof,indestructible,lifelink,menace,reach,trample,vigilance,haste".split(",");
   function CounterSearch({ seat, onPick }) {
@@ -1865,13 +1962,21 @@
         connect(initial.toUpperCase());
       }
     }, []);
+    J(() => {
+      if (!PREVIEW) tvRegister();
+    }, []);
     if (st.game && (st.role === "tv" || st.role === "spectator")) return fe`<${Tv} g=${st.game} />`;
     return fe`<div class="tbl screen">
     <div class="tblBlur" aria-hidden="true"></div>
     <${Title} sub="TV DISPLAY" />
     <div class="card mgrCard frame9"><div class="cardBody">
+      <div class="col ruled" style="align-items:center;gap:8px;padding:6px 0 22px">
+        <span class="lbl">THIS TV'S CODE</span>
+        <span class="bigCode">${st.tvId || "\xB7\xB7\xB7\xB7"}</span>
+        <span class="sub" style="text-align:center;line-height:1.6">${st.tvId ? "ON THE TABLET, TAP THE TV BUTTON AND ENTER THIS CODE ONCE. AFTER THAT, ONE TAP SENDS ANY GAME HERE." : st.conn ? "GETTING A CODE\u2026" : "CONNECTING\u2026"}</span>
+      </div>
       <div class="col ruled" style="gap:14px;padding:14px 0 22px">
-        <label class="lbl" for="tvcode">GAME CODE</label>
+        <label class="lbl" for="tvcode">OR ENTER A GAME CODE</label>
         <input id="tvcode" class="field code" maxlength="6" autocomplete="off" placeholder="ABC123" value=${code} onInput=${(e2) => setCode(e2.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6))} onKeyDown=${(e2) => {
       if (e2.key === "Enter") connect();
     }} />
