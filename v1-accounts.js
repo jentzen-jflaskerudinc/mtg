@@ -193,12 +193,46 @@ function createAccounts(store = makeStore()) {
     res.json({ token: await session(c.key), player: await view(doc) });
   }));
 
+  // ---- Sign in with Google ----
+  // Off until GOOGLE_CLIENT_ID is set. The browser gets a signed ID token from Google; Google confirms it here.
+  // Only Google's account id is stored (to recognise the player next time), never the email address.
+  const GOOGLE = process.env.GOOGLE_CLIENT_ID || '';
+  router.get('/config', (_, res) => res.json({ googleClientId: GOOGLE }));
+
+  async function googleIdentity(credential) {
+    const r = await fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(credential));
+    if (!r.ok) return null;
+    const t = await r.json();
+    const issOk = t.iss === 'accounts.google.com' || t.iss === 'https://accounts.google.com';
+    if (!issOk || t.aud !== GOOGLE || !t.sub || !(Number(t.exp) * 1000 > Date.now())) return null;
+    return { sub: String(t.sub), name: str(t.given_name || t.name || 'Player', 20).replace(/[^\p{L}\p{N} '-]/gu, '').trim() || 'Player' };
+  }
+
+  router.post('/google', wrap(async (req, res) => {
+    if (!GOOGLE) return res.status(503).json({ error: 'Google sign-in is not set up on this server yet' });
+    const credential = String((req.body && req.body.credential) || '');
+    if (credential.length < 100 || credential.length > 4096) return res.status(400).json({ error: 'Google sign-in did not finish, try again' });
+    const who = await googleIdentity(credential);
+    if (!who) return res.status(401).json({ error: 'Google could not confirm that sign-in' });
+    const link = await store.get('g:' + who.sub);
+    let doc = link ? await load(link.key) : null;
+    if (!doc) {
+      // first time: make a player with their Google first name, adding a number if the name is taken
+      let name = who.name.length < 2 ? who.name + ' Player' : who.name;
+      for (let n = 2; await load(keyOf(name)); n++) name = (who.name + ' ' + n).slice(0, 24);
+      doc = { name, google: who.sub, created: Date.now(), stats: { games: 0, wins: 0 }, commanders: [], history: [] };
+      await save(doc);
+      await store.set('g:' + who.sub, { key: keyOf(name) });
+    }
+    res.json({ token: await session(keyOf(doc.name)), player: await view(doc) });
+  }));
+
   router.post('/login', wrap(async (req, res) => {
     const c = creds(req);
     if (c.error) return res.status(400).json({ error: c.error });
     if (locked(c.key)) return res.status(429).json({ error: 'Too many wrong PINs. Try again in 10 minutes' });
     const doc = await load(c.key);
-    if (!doc || !sameHex(doc.pin, pinHash(c.pin, doc.salt))) { miss(c.key); return res.status(401).json({ error: 'Wrong name or PIN' }); }
+    if (!doc || !doc.pin || !sameHex(doc.pin, pinHash(c.pin, doc.salt))) { miss(c.key); return res.status(401).json({ error: 'Wrong name or PIN' }); }
     fails.delete(c.key);
     res.json({ token: await session(c.key), player: await view(doc) });
   }));

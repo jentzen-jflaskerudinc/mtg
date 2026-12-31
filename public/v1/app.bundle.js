@@ -421,6 +421,8 @@
     // their saved commanders and records, by account key
     ask: false,
     // the rules-question panel is open
+    googleId: "",
+    // set when the server has Google sign-in switched on
     askOn: false,
     // the server has an API key, so the ask button is shown
     savedGame: 0,
@@ -614,6 +616,51 @@
       return "";
     }
     return String(r2.error || "COULD NOT SAVE").toUpperCase();
+  }
+  var gsiLoading = null;
+  function loadGsi() {
+    if (!gsiLoading) gsiLoading = new Promise((res) => {
+      const el = document.createElement("script");
+      el.src = "https://accounts.google.com/gsi/client";
+      el.async = true;
+      el.onload = () => res(true);
+      el.onerror = () => {
+        gsiLoading = null;
+        res(false);
+      };
+      document.head.appendChild(el);
+    });
+    return gsiLoading;
+  }
+  if (!PREVIEW && !IS_TV) api("config").then((r2) => {
+    if (r2 && r2.googleClientId) set({ googleId: r2.googleClientId });
+  });
+  function GoogleButton({ onDone, onError }) {
+    const st = useStore();
+    const ref = Q(null);
+    J(() => {
+      if (!st.googleId) return;
+      let live = true;
+      loadGsi().then((ok) => {
+        if (!live || !ok || !ref.current || !window.google || !google.accounts) return;
+        google.accounts.id.initialize({
+          client_id: st.googleId,
+          callback: async (resp) => {
+            const r2 = await api("google", { credential: resp.credential });
+            if (r2.player) {
+              keepAccount(r2.player, r2.token);
+              if (onDone) onDone(r2.player.key);
+            } else if (onError) onError(String(r2.error || "COULD NOT SIGN IN").toUpperCase());
+          }
+        });
+        google.accounts.id.renderButton(ref.current, { theme: "filled_black", size: "large", shape: "pill", text: "continue_with", width: 280 });
+      });
+      return () => {
+        live = false;
+      };
+    }, [st.googleId]);
+    if (!st.googleId) return null;
+    return fe`<div class="gBtn" ref=${ref}></div>`;
   }
   var ICONS = ["\u{1F409}", "\u2694\uFE0F", "\u{1F6E1}\uFE0F", "\u{1F480}", "\u{1F525}", "\u{1F332}", "\u{1F4A7}", "\u2600\uFE0F", "\u{1F319}", "\u2B50", "\u{1F451}", "\u{1F9D9}", "\u{1F9DD}", "\u{1F9DB}", "\u{1F9DF}", "\u{1F479}", "\u{1F608}", "\u{1F47B}", "\u{1F984}", "\u{1F43A}", "\u{1F985}", "\u{1F40D}", "\u{1F577}\uFE0F", "\u{1F987}", "\u{1F43B}", "\u{1F981}", "\u{1F419}", "\u{1F996}", "\u{1F344}", "\u26A1", "\u2744\uFE0F", "\u{1F30B}", "\u{1F48E}", "\u{1F5E1}\uFE0F", "\u{1F3F9}", "\u{1F52E}", "\u{1F4DC}", "\u{1F3B2}", "\u{1F0CF}", "\u{1F3C6}"];
   if (!PREVIEW) S2.accounts.forEach((a2) => refreshProfile(a2.key));
@@ -978,6 +1025,8 @@
     })}
       <div class="col" style="gap:12px;padding:16px 0 8px">
         <span class="lbl">ADD A PLAYER</span>
+        <${GoogleButton} onDone=${(key) => go("player/" + encodeURIComponent(key))} onError=${setErr} />
+        ${st.googleId && fe`<span class="sub">OR USE A NAME AND PIN</span>`}
         <input class="boxIn" style="flex:none" type="text" maxlength="24" autocomplete="off" aria-label="Player name" placeholder="Player name" value=${name} onInput=${(e2) => setName(e2.target.value)} />
         <div style="display:flex;gap:12px">
           <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin} onInput=${(e2) => setPin(e2.target.value.replace(/\D/g, "").slice(0, 8))} />
@@ -1025,6 +1074,7 @@
     const st = useStore();
     const [tab, setTab] = G("stats");
     const [picking, setPicking] = G(false);
+    const [adding, setAdding] = G(false);
     const [friend, setFriend] = G("");
     const [err, setErr] = G("");
     J(() => {
@@ -1090,7 +1140,13 @@
         go("players");
       }}>SIGN OUT ON THIS DEVICE</button>`;
     } else if (p2 && tab === "commanders") {
-      body = fe`${p2.commanders.length === 0 && fe`<div class="hint" style="padding:24px 4px">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
+      body = fe`<div style="padding:14px 0 6px">
+        ${adding ? fe`<${CmdrSearch} autoFocus onPick=${async (c2) => {
+        if (await post("commander", { cmdr: { name: c2.name, art: c2.art || "", image: c2.image || "" } })) setAdding(false);
+      }} />
+          <button class="textBtn" style="height:40px" onClick=${() => setAdding(false)}>CANCEL</button>` : fe`<button class="addCmdr" style="width:100%;height:52px;margin:0" onClick=${() => setAdding(true)}>+ ADD A COMMANDER</button>`}
+      </div>
+      ${p2.commanders.length === 0 && !adding && fe`<div class="hint" style="padding:10px 4px">No commanders yet. Add the ones you play and they are one tap away at the table.</div>`}
       ${p2.commanders.map((c2) => fe`<div class="friendRow ruled">
         <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
         <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="who">${c2.name.toUpperCase()}</span><span class="sub">${c2.games ? record(c2) : "NOT PLAYED YET"}</span></span>
@@ -1438,6 +1494,7 @@
     }}>${form ? "CANCEL" : "+ SIGN IN / NEW PLAYER"}</button>
       </div>`}
       ${form && fe`<div class="acctForm">
+        <${GoogleButton} onDone=${pick} onError=${setErr} />
         <span class="hint" style="width:100%">An account remembers this player's commanders and record. Type the name above, then a 4 to 8 digit PIN.</span>
         <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin}
           onInput=${(e2) => setPin(e2.target.value.replace(/\D/g, "").slice(0, 8))} onKeyDown=${(e2) => {

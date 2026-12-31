@@ -335,3 +335,4 @@ button.nameBand:focus { outline: none; }
 .standRow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-top: 8px; border-radius: 10px; background: rgba(255,255,255,0.04); }
 .standRow .avatar { width: 40px; height: 40px; font-size: 20px; }
 .bestCard { display: flex; flex-direction: column; justify-content: center; gap: 6px; min-height: 84px; padding: 12px 16px; box-sizing: border-box; border-radius: 10px; border: 1px solid var(--edge); background-color: rgba(255,255,255,0.04); background-size: cover; background-position: center 25%; }
+.gBtn { min-height: 44px; display: flex; justify-content: center; width: 100%; color-scheme: light; }

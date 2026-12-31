@@ -33,6 +33,7 @@ const S = {
   accounts: store.get('accounts', []), // players signed in on this device: [{ key, name, token }]
   profiles: {},        // their saved commanders and records, by account key
   ask: false,          // the rules-question panel is open
+  googleId: '',        // set when the server has Google sign-in switched on
   askOn: false,        // the server has an API key, so the ask button is shown
   savedGame: 0,        // startedAt of the game already saved to player records
   tvId: '',            // on the TV page: this TV's own code
@@ -177,6 +178,42 @@ async function accountPost(key, path, body) {
   const r = await api(path, body, a.token);
   if (r.player) { set({ profiles: { ...S.profiles, [key]: r.player } }); return ''; }
   return String(r.error || 'COULD NOT SAVE').toUpperCase();
+}
+// ---- Sign in with Google (shown only when the server has a Google client id) ----
+let gsiLoading = null;
+function loadGsi() {
+  if (!gsiLoading) gsiLoading = new Promise((res) => {
+    const el = document.createElement('script');
+    el.src = 'https://accounts.google.com/gsi/client'; el.async = true;
+    el.onload = () => res(true); el.onerror = () => { gsiLoading = null; res(false); };
+    document.head.appendChild(el);
+  });
+  return gsiLoading;
+}
+if (!PREVIEW && !IS_TV) api('config').then((r) => { if (r && r.googleClientId) set({ googleId: r.googleClientId }); });
+// Google's own button; onDone gets the player's account key, onError a message
+function GoogleButton({ onDone, onError }) {
+  const st = useStore();
+  const ref = useRef(null);
+  useEffect(() => {
+    if (!st.googleId) return;
+    let live = true;
+    loadGsi().then((ok) => {
+      if (!live || !ok || !ref.current || !window.google || !google.accounts) return;
+      google.accounts.id.initialize({
+        client_id: st.googleId,
+        callback: async (resp) => {
+          const r = await api('google', { credential: resp.credential });
+          if (r.player) { keepAccount(r.player, r.token); if (onDone) onDone(r.player.key); }
+          else if (onError) onError(String(r.error || 'COULD NOT SIGN IN').toUpperCase());
+        },
+      });
+      google.accounts.id.renderButton(ref.current, { theme: 'filled_black', size: 'large', shape: 'pill', text: 'continue_with', width: 280 });
+    });
+    return () => { live = false; };
+  }, [st.googleId]);
+  if (!st.googleId) return null;
+  return html`<div class="gBtn" ref=${ref}></div>`;
 }
 const ICONS = ['🐉', '⚔️', '🛡️', '💀', '🔥', '🌲', '💧', '☀️', '🌙', '⭐', '👑', '🧙', '🧝', '🧛', '🧟', '👹', '😈', '👻', '🦄', '🐺', '🦅', '🐍', '🕷️', '🦇', '🐻', '🦁', '🐙', '🦖', '🍄', '⚡', '❄️', '🌋', '💎', '🗡️', '🏹', '🔮', '📜', '🎲', '🃏', '🏆'];
 if (!PREVIEW) S.accounts.forEach((a) => refreshProfile(a.key));
@@ -481,6 +518,8 @@ function Players() {
         <span class="col" style="flex:1 1 0;min-width:0;text-align:left">${a.name.toUpperCase()}<span>${p ? `${p.stats.games} GAME${p.stats.games === 1 ? '' : 'S'} · ${p.stats.wins} WIN${p.stats.wins === 1 ? '' : 'S'}${pct(p)}` : 'TAP TO OPEN'}</span></span><${Chevron} /></button>`; })}
       <div class="col" style="gap:12px;padding:16px 0 8px">
         <span class="lbl">ADD A PLAYER</span>
+        <${GoogleButton} onDone=${(key) => go('player/' + encodeURIComponent(key))} onError=${setErr} />
+        ${st.googleId && html`<span class="sub">OR USE A NAME AND PIN</span>`}
         <input class="boxIn" style="flex:none" type="text" maxlength="24" autocomplete="off" aria-label="Player name" placeholder="Player name" value=${name} onInput=${(e) => setName(e.target.value)} />
         <div style="display:flex;gap:12px">
           <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin} onInput=${(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))} />
@@ -525,6 +564,7 @@ function Profile({ k }) {
   const st = useStore();
   const [tab, setTab] = useState('stats');
   const [picking, setPicking] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [friend, setFriend] = useState('');
   const [err, setErr] = useState('');
   useEffect(() => { refreshProfile(k); }, [k]);
@@ -569,7 +609,12 @@ function Profile({ k }) {
       ${streak > 1 && html`<div class="hint" style="padding:12px 4px 0;text-align:center">ON A ${streak}-GAME WIN STREAK</div>`}
       <button class="textBtn" style="align-self:center;height:44px;margin-top:18px;opacity:0.8" onClick=${() => { forgetAccount(k); go('players'); }}>SIGN OUT ON THIS DEVICE</button>`;
   } else if (p && tab === 'commanders') {
-    body = html`${p.commanders.length === 0 && html`<div class="hint" style="padding:24px 4px">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
+    body = html`<div style="padding:14px 0 6px">
+        ${adding ? html`<${CmdrSearch} autoFocus onPick=${async (c) => { if (await post('commander', { cmdr: { name: c.name, art: c.art || '', image: c.image || '' } })) setAdding(false); }} />
+          <button class="textBtn" style="height:40px" onClick=${() => setAdding(false)}>CANCEL</button>`
+        : html`<button class="addCmdr" style="width:100%;height:52px;margin:0" onClick=${() => setAdding(true)}>+ ADD A COMMANDER</button>`}
+      </div>
+      ${p.commanders.length === 0 && !adding && html`<div class="hint" style="padding:10px 4px">No commanders yet. Add the ones you play and they are one tap away at the table.</div>`}
       ${p.commanders.map((c) => html`<div class="friendRow ruled">
         <span class="art" style=${c.art ? { backgroundImage: `url("${c.art}")` } : null}>${c.art ? '' : 'ART'}</span>
         <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="who">${c.name.toUpperCase()}</span><span class="sub">${c.games ? record(c) : 'NOT PLAYED YET'}</span></span>
@@ -854,6 +899,7 @@ function NameEditor() {
         <button class="acctChip new" tabindex=${tab} onClick=${() => { setForm(!form); setErr(''); }}>${form ? 'CANCEL' : '+ SIGN IN / NEW PLAYER'}</button>
       </div>`}
       ${form && html`<div class="acctForm">
+        <${GoogleButton} onDone=${pick} onError=${setErr} />
         <span class="hint" style="width:100%">An account remembers this player's commanders and record. Type the name above, then a 4 to 8 digit PIN.</span>
         <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin}
           onInput=${(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))} onKeyDown=${(e) => { if (e.key === 'Enter') sign(false); }} />

@@ -259,6 +259,11 @@ function client() {
   await sleep(120);
   check('a refused action is still acknowledged', ackHost.last('state').ack === 3 && ackHost.game.seats[0].life === 38);
 
+  // ---- Google sign-in ----
+  const cfg = await (await fetch(API + 'config')).json();
+  const gTry = await post('google', { credential: 'x'.repeat(200) });
+  check('a made-up Google sign-in is refused, or Google is off without a client id', cfg.googleClientId ? gTry.status === 401 : gTry.status === 503);
+
   // ---- rules questions ----
   const askOn = await (await fetch(API + 'ask')).json();
   const asked = await post('ask', { question: 'x' });
