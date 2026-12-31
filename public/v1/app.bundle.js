@@ -415,6 +415,12 @@
     // seat whose name is being typed in the name editor
     cmdrPick: -1,
     // seat picking a commander from the quick search
+    accounts: store.get("accounts", []),
+    // players signed in on this device: [{ key, name, token }]
+    profiles: {},
+    // their saved commanders and records, by account key
+    savedGame: 0,
+    // startedAt of the game already saved to player records
     tvId: "",
     // on the TV page: this TV's own code
     cast: false,
@@ -536,6 +542,67 @@
       }
     }
   };
+  async function api(path, body, token) {
+    if (PREVIEW) return { error: "ACCOUNTS WORK ON THE LIVE APP" };
+    try {
+      const headers = {};
+      if (body) headers["Content-Type"] = "application/json";
+      if (token) headers.Authorization = "Bearer " + token;
+      const r2 = await fetch("/v1/api/" + path, { method: body ? "POST" : "GET", headers, body: body ? JSON.stringify(body) : void 0 });
+      let j2 = {};
+      try {
+        j2 = await r2.json();
+      } catch (e2) {
+      }
+      return r2.ok ? j2 : { error: j2.error || "Could not reach the server", status: r2.status };
+    } catch (e2) {
+      return { error: "Can't reach the server" };
+    }
+  }
+  var acctOf = (key) => S2.accounts.find((a2) => a2.key === key);
+  function keepAccount(player, token) {
+    const accounts = S2.accounts.filter((a2) => a2.key !== player.key).concat([{ key: player.key, name: player.name, token }]);
+    store.set("accounts", accounts);
+    set({ accounts, profiles: __spreadProps(__spreadValues({}, S2.profiles), { [player.key]: player }) });
+  }
+  function dropAccount(key) {
+    const accounts = S2.accounts.filter((a2) => a2.key !== key);
+    store.set("accounts", accounts);
+    set({ accounts });
+  }
+  async function signIn(name, pin, create) {
+    const r2 = await api(create ? "register" : "login", { name, pin });
+    if (r2.error || !r2.player) return String(r2.error || "COULD NOT SIGN IN").toUpperCase();
+    keepAccount(r2.player, r2.token);
+    return "";
+  }
+  async function refreshProfile(key) {
+    const a2 = acctOf(key);
+    if (!a2) return;
+    const r2 = await api("me", null, a2.token);
+    if (r2.player) set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [key]: r2.player }) });
+    else if (r2.status === 401) dropAccount(key);
+  }
+  function forgetAccount(key) {
+    const a2 = acctOf(key);
+    if (a2) api("logout", {}, a2.token);
+    dropAccount(key);
+  }
+  function seatAs(i2, key) {
+    const a2 = acctOf(key);
+    if (!a2) return;
+    dispatch({ type: "name", seat: i2, name: a2.name, acct: key });
+    refreshProfile(key);
+  }
+  function saveCommander(i2, c2) {
+    const seat = S2.game && S2.game.seats[i2];
+    const a2 = seat && seat.acct ? acctOf(seat.acct) : null;
+    if (!a2 || !c2 || !c2.name) return;
+    api("commander", { cmdr: { name: c2.name, art: c2.art || "", image: c2.image || "" } }, a2.token).then((r2) => {
+      if (r2.player) set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [a2.key]: r2.player }) });
+    });
+  }
+  if (!PREVIEW) S2.accounts.forEach((a2) => refreshProfile(a2.key));
   var wantsTv = () => IS_TV || S2.route.name === "tv";
   function tvRegister() {
     const m2 = { t: "tv", id: store.get("tvId", ""), secret: store.get("tvSecret", "") };
@@ -787,10 +854,65 @@
         <div class="col" style="gap:0">
           <button class="flatLink ruled" onClick=${() => go("host")}><span class="col">HOST A GAME<span>PLAYERS JOIN FROM THEIR OWN PHONES</span></span><${Chevron} /></button>
           <button class="flatLink ruled" onClick=${() => go("join")}><span class="col">JOIN A GAME<span>ENTER A HOST'S GAME CODE</span></span><${Chevron} /></button>
+          ${!PREVIEW && fe`<button class="flatLink ruled" onClick=${() => go("players")}><span class="col">PLAYERS & STATS<span>ACCOUNTS, SAVED COMMANDERS AND RECORDS</span></span><${Chevron} /></button>`}
           <${InstallRow} />
         </div>
         <button class="goldBtn goldTex" onClick=${startLocal}>START LOCAL GAME</button>
       </div>
+    </div></div>
+  </div>`;
+  }
+  function Players() {
+    const st = useStore();
+    const [name, setName] = G("");
+    const [pin, setPin] = G("");
+    const [err, setErr] = G("");
+    const [busy, setBusy] = G(false);
+    const sign = async (create) => {
+      if (name.trim().length < 2) {
+        setErr("NAMES NEED AT LEAST 2 CHARACTERS");
+        return;
+      }
+      if (!/^\d{4,8}$/.test(pin)) {
+        setErr("THE PIN IS 4 TO 8 DIGITS");
+        return;
+      }
+      setBusy(true);
+      setErr("");
+      const e2 = await signIn(name.trim(), pin, create);
+      setBusy(false);
+      if (e2) setErr(e2);
+      else {
+        setName("");
+        setPin("");
+      }
+    };
+    const pct = (p2) => p2.stats.games ? " \xB7 " + Math.round(100 * p2.stats.wins / p2.stats.games) + "%" : "";
+    return fe`<div class="tbl screen">
+    <div class="tblBlur" aria-hidden="true"></div>
+    <${Title} sub="PLAYERS & STATS" />
+    <div class="card mgrCard frame9"><div class="cardBody">
+      ${st.accounts.length === 0 && fe`<div class="hint" style="padding:8px 0 14px">No players on this device yet. Create an account below; it remembers the player's commanders and keeps their record.</div>`}
+      ${st.accounts.map((a2) => {
+      const p2 = st.profiles[a2.key];
+      return fe`<div class="col ruled" style="gap:6px;padding:14px 0">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><span class="lbl">${a2.name.toUpperCase()}</span>
+          <span class="subGold">${p2 ? `${p2.stats.games} GAME${p2.stats.games === 1 ? "" : "S"} \xB7 ${p2.stats.wins} WIN${p2.stats.wins === 1 ? "" : "S"}${pct(p2)}` : "\u2026"}</span></div>
+        ${p2 && p2.commanders.slice(0, 6).map((c2) => fe`<div class="sub" style="display:flex;justify-content:space-between;gap:12px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c2.name.toUpperCase()}</span><span style="white-space:nowrap">${c2.games} PLAYED · ${c2.wins} WON</span></div>`)}
+        <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => forgetAccount(a2.key)}>SIGN OUT ON THIS DEVICE</button>
+      </div>`;
+    })}
+      <div class="col" style="gap:12px;padding:16px 0 8px">
+        <span class="lbl">ADD A PLAYER</span>
+        <input class="boxIn" style="flex:none" type="text" maxlength="24" autocomplete="off" aria-label="Player name" placeholder="Player name" value=${name} onInput=${(e2) => setName(e2.target.value)} />
+        <div style="display:flex;gap:12px">
+          <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin} onInput=${(e2) => setPin(e2.target.value.replace(/\D/g, "").slice(0, 8))} />
+          <button class="smallBtn" disabled=${busy} onClick=${() => sign(false)}>SIGN IN</button>
+          <button class="smallBtn" disabled=${busy} onClick=${() => sign(true)}>CREATE</button>
+        </div>
+        <div class="err">${err}</div>
+      </div>
+      <button class="flatLink back" onClick=${() => go("setup")}><${Chevron} left />BACK TO SETUP</button>
     </div></div>
   </div>`;
   }
@@ -1034,6 +1156,41 @@
     const st = useStore();
     const i2 = st.nameEdit;
     const open = i2 >= 0 && !!(st.game && st.game.seats[i2]);
+    const [form, setForm] = G(false);
+    const [pin, setPin] = G("");
+    const [err, setErr] = G("");
+    const [busy, setBusy] = G(false);
+    J(() => {
+      setForm(false);
+      setPin("");
+      setErr("");
+    }, [i2]);
+    const pick = (key) => {
+      set({ nameEdit: -1 });
+      if (nameEl) nameEl.blur();
+      seatAs(i2, key);
+    };
+    const sign = async (create) => {
+      const name = nameEl ? nameEl.value.trim() : "";
+      if (name.length < 2) {
+        setErr("TYPE THE PLAYER NAME ABOVE FIRST");
+        return;
+      }
+      if (!/^\d{4,8}$/.test(pin)) {
+        setErr("THE PIN IS 4 TO 8 DIGITS");
+        return;
+      }
+      setBusy(true);
+      setErr("");
+      const e2 = await signIn(name, pin, create);
+      setBusy(false);
+      if (e2) {
+        setErr(e2);
+        return;
+      }
+      pick(name.toLowerCase().replace(/\s+/g, " "));
+    };
+    const tab = open ? 0 : -1;
     return fe`<div class=${"nameEdit" + (open ? " open" : "")} onPointerDown=${(e2) => {
       if (e2.target === e2.currentTarget) {
         e2.preventDefault();
@@ -1045,12 +1202,32 @@
       <input ref=${(el) => {
       if (el) nameEl = el;
     }} class="nameEditIn" type="text" maxlength="24" placeholder="Player name" aria-label="Player name"
-        autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck=${false} enterkeyhint="done" tabindex=${open ? 0 : -1}
+        autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck=${false} enterkeyhint="done" tabindex=${tab}
         onKeyDown=${(e2) => {
-      if (e2.key === "Enter") closeName(true);
-      else if (e2.key === "Escape") closeName(false);
+      if (e2.key === "Enter") {
+        if (form) sign(false);
+        else closeName(true);
+      } else if (e2.key === "Escape") closeName(false);
     }} />
-      <button class="goldBtn goldTex nameEditDone" tabindex=${open ? 0 : -1} onClick=${() => closeName(true)}>DONE</button>
+      <button class="goldBtn goldTex nameEditDone" tabindex=${tab} onClick=${() => closeName(true)}>DONE</button>
+      ${!PREVIEW && fe`<div class="acctRow">
+        ${st.accounts.length > 0 && fe`<span class="sub" style="width:100%">SAVED PLAYERS · TAP TO SIT</span>`}
+        ${st.accounts.map((a2) => fe`<button class="acctChip" tabindex=${tab} onClick=${() => pick(a2.key)}>${a2.name.toUpperCase()}</button>`)}
+        <button class="acctChip new" tabindex=${tab} onClick=${() => {
+      setForm(!form);
+      setErr("");
+    }}>${form ? "CANCEL" : "+ SIGN IN / NEW PLAYER"}</button>
+      </div>`}
+      ${form && fe`<div class="acctForm">
+        <span class="hint" style="width:100%">An account remembers this player's commanders and record. Type the name above, then a 4 to 8 digit PIN.</span>
+        <input class="boxIn" type="password" inputmode="numeric" maxlength="8" autocomplete="off" aria-label="PIN" placeholder="PIN" value=${pin}
+          onInput=${(e2) => setPin(e2.target.value.replace(/\D/g, "").slice(0, 8))} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") sign(false);
+    }} />
+        <button class="smallBtn" disabled=${busy} onClick=${() => sign(false)}>SIGN IN</button>
+        <button class="smallBtn" disabled=${busy} onClick=${() => sign(true)}>CREATE</button>
+        <span class="err" style="width:100%">${err}</span>
+      </div>`}
     </div>
   </div>`;
   }
@@ -1072,6 +1249,13 @@
     }, []);
     if (!open) return null;
     const close = () => set({ cmdrPick: -1 });
+    const prof = st.profiles[st.game.seats[i2].acct];
+    const saved = prof ? prof.commanders.slice(0, 8) : [];
+    const take = (c2) => {
+      dispatch({ type: "addCmdr", seat: i2, cmdr: c2 });
+      saveCommander(i2, c2);
+      close();
+    };
     return fe`<div class="nameEdit open" onPointerDown=${(e2) => {
       if (e2.target === e2.currentTarget) {
         e2.preventDefault();
@@ -1081,10 +1265,14 @@
     <div class="nameEditBar cmdrBar" style=${vh ? { maxHeight: Math.max(220, vh - 28) + "px" } : null}>
       <div style="width:100%;display:flex;align-items:center;justify-content:space-between"><span class="lbl" style="width:auto">${MTG.seatLabel(st.game, i2).toUpperCase()} · COMMANDER</span>
         <button class="textBtn" onClick=${close}>CANCEL</button></div>
-      <div style="width:100%"><${CmdrSearch} autoFocus onPick=${(c2) => {
-      dispatch({ type: "addCmdr", seat: i2, cmdr: c2 });
-      close();
-    }} /></div>
+      ${saved.length > 0 && fe`<div class="col" style="width:100%;gap:0">
+        <span class="sub">${prof.name.toUpperCase()}'S COMMANDERS · TAP TO USE</span>
+        ${saved.map((c2) => fe`<button class="pickRow" style="justify-content:flex-start" onClick=${() => take(c2)}>
+          <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
+          <span class="col" style="flex:1 1 0;min-width:0"><span style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c2.name.toUpperCase()}</span>
+            <span class="subGold">${c2.games ? `${c2.games} GAME${c2.games === 1 ? "" : "S"} \xB7 ${c2.wins} WIN${c2.wins === 1 ? "" : "S"}` : "NOT PLAYED YET"}</span></span><${Chevron} /></button>`)}
+      </div>`}
+      <div style="width:100%"><${CmdrSearch} autoFocus=${!saved.length} onPick=${take} /></div>
     </div>
   </div>`;
   }
@@ -1115,11 +1303,11 @@
     <div class="seatIn" style=${inStyle}>
       ${art && fe`<div class="seatArt" aria-hidden="true" style=${{ backgroundImage: `url("${art}")` }}></div>`}
       <div class="seatShade" aria-hidden="true"></div>
-      ${tint && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
+      ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && fe`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g2, i2) && fe`<div class="outVeil" aria-hidden="true">${s2.out ? "CONCEDED" : "DEFEATED"}</div>`}
       <div style=${`position:absolute;top:${compact ? 14 : 40}px;${centerPos};display:flex;justify-content:center;z-index:2`}>
-        ${!canEdit ? fe`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g2, i2).toUpperCase()}</div>` : fe`<button class="nameIn nameBtn" aria-label="Edit player name" style=${tint ? { borderColor: tint } : null} onClick=${() => openName(i2)}>${s2.name || fe`<span style="opacity:0.45">Player Name</span>`}</button>`}
+        ${!canEdit ? fe`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g2, i2).toUpperCase()}</div>` : fe`<button class="nameIn nameBtn" aria-label="Edit player name" style=${tint && !art ? { borderColor: tint } : null} onClick=${() => openName(i2)}>${s2.name || fe`<span style="opacity:0.45">Player Name</span>`}</button>`}
       </div>
       <div style=${`position:absolute;top:${compact ? 72 : 102}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x2) => fe`<div class="detLine"><b>${x2.label}</b><span> ${x2.text}</span></div>`)}
@@ -1218,6 +1406,7 @@
   </div>`;
     }} />
   ${drag && fe`<div class="sitBanner">DRAG TO ANY EDGE OF THE TABLE · LET GO TO SEAT</div>`}
+  <${WinBar} g=${g2} />
   ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} start=${menuTab} rot=${menuTab || vp.h > vp.w ? 0 : slotsFor(plan, 1240, 992)[menu].rot} isHost=${true} onClose=${() => {
       setMenu(-1);
       setMenuTab("");
@@ -1311,6 +1500,23 @@
       onContextMenu: (e2) => e2.preventDefault()
     };
     return { drag, handlers };
+  }
+  function WinBar({ g: g2 }) {
+    const st = useStore();
+    const [busy, setBusy] = G(false);
+    const alive = g2.seats.map((_2, k2) => k2).filter((k2) => !MTG.isDead(g2, k2));
+    if (PREVIEW || g2.seats.length < 2 || alive.length !== 1 || !g2.code || st.savedGame === g2.startedAt || !g2.seats.some((x2) => x2.acct)) return null;
+    const save = async () => {
+      setBusy(true);
+      const r2 = await net.ask({ t: "record", winner: alive[0] }, ["recorded"]);
+      setBusy(false);
+      if (r2.t === "recorded" && (r2.ok || /already/i.test(r2.error || ""))) {
+        set({ savedGame: g2.startedAt });
+        toast(r2.ok ? `Saved to ${r2.players} player record${r2.players === 1 ? "" : "s"}` : "This game is already saved");
+        S2.accounts.forEach((a2) => refreshProfile(a2.key));
+      } else toast(r2.t === "recorded" ? r2.error : "Can't reach the server");
+    };
+    return fe`<button class="goldBtn goldTex winBar" disabled=${busy} onClick=${save}>${MTG.seatLabel(g2, alive[0]).toUpperCase()} WINS · SAVE GAME</button>`;
   }
   function SoloClock({ g: g2 }) {
     const rem = remaining(g2, useNow());
@@ -1483,7 +1689,7 @@
 
       ${tab === "" && fe`
         <div class="col" style="align-items:flex-start;gap:8px;padding:8px 0 4px">
-          <div class="swatches" role="group" aria-label="Seat colour">${MTG.COLORS.map((c2) => fe`<button class=${"swatch" + ((s2.color || MTG.COLORS[i2 % 8].key) === c2.key ? " on" : "") + (c2.hex ? "" : " none")} aria-label=${c2.label} title=${c2.label} style=${c2.hex ? { background: c2.hex } : null} onClick=${() => d2({ type: "color", key: c2.key })}></button>`)}</div>
+          <div class="swatches" role="group" aria-label="Seat colour">${MTG.COLORS.map((c2) => fe`<button class=${"swatch" + ((s2.color || MTG.COLORS[i2 % 6].key) === c2.key ? " on" : "") + (c2.hex ? "" : " none")} aria-label=${c2.label} title=${c2.label} style=${c2.hex ? { background: c2.hex } : null} onClick=${() => d2({ type: "color", key: c2.key })}></button>`)}</div>
           ${items.map((it) => fe`<button class="menuItem" onClick=${() => it.fn ? it.fn() : goTab(it.t)}><span>${it.label}<${Chevron} /></span><span class="subGold">${it.summary}</span></button>`)}
         </div>
         <div class="col" style="gap:8px;padding-top:16px;margin-top:auto">
@@ -1515,6 +1721,7 @@
 
       ${tab === "search" && fe`<${CmdrSearch} onPick=${(c2) => {
       d2(editIdx >= 0 ? { type: "setCmdr", idx: editIdx, cmdr: c2 } : { type: "addCmdr", cmdr: c2 });
+      saveCommander(i2, c2);
       goTab("add");
     }}
         onRemove=${editIdx >= 0 ? () => {
@@ -1934,10 +2141,10 @@
     return fe`<div class=${"seat tvSeat" + (active ? " active" : "") + (dead ? " dead" : "")} style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}>
     <div class="seatArt" style=${art ? { backgroundImage: `url("${art}")` } : null}></div>
     <div class="seatShade" aria-hidden="true"></div>
-    ${tint && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
+    ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
     <div style=${`position:absolute;top:30px;${narrowTop ? "left:44px;right:44px" : "left:60px;width:520px"};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
-      <div class="pName" style=${tint ? { borderColor: tint } : null}>${MTG.seatLabel(g2, i2).toUpperCase()}</div>
+      <div class="pName" style=${tint && !art ? { borderColor: tint } : null}>${MTG.seatLabel(g2, i2).toUpperCase()}</div>
       <div class="cmdName" style="max-width:100%">${s2.cmdrs.map((c2) => c2.name).join(" \xB7 ")}</div>
     </div>
     <div style="position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;z-index:2">
@@ -2114,6 +2321,7 @@
     else if (r2.name === "game" && st.game) view = st.role === "player" ? fe`<${PlayerView} />` : fe`<${Table} />`;
     else if (r2.name === "watch") view = fe`<${Watch} />`;
     else if (r2.name === "host") view = fe`<${Host} />`;
+    else if (r2.name === "players") view = fe`<${Players} />`;
     else if (r2.name === "join") view = fe`<${Join} initial=${r2.arg} />`;
     else if (st.game && (st.role === "local" || st.role === "host")) view = fe`<${Table} />`;
     else view = fe`<${Setup} />`;

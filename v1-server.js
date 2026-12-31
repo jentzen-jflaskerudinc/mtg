@@ -14,7 +14,7 @@ const MTG = require('./public/v1/game.js');
 const ROOM_IDLE_MS = 12 * 60 * 60 * 1000; // drop rooms nobody has touched for 12h
 const MAX_ROOMS = 500;
 
-function attachV1(server) {
+function attachV1(server, accounts) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
   const rooms = new Map(); // code -> { code, mode, game, password, hostToken, clients:Set, touched }
 
@@ -280,6 +280,20 @@ function attachV1(server) {
         room.game.locked = !!room.password;
         if (!room.game.spectators) for (const c of room.clients) if (c.role === 'spectator') { send(c, { t: 'kicked', error: 'The host turned spectators off' }); leave(c); }
         broadcast(room);
+        return;
+      }
+      case 'record': {
+        // the table's device saves a finished game to the stats of every signed-in player in it
+        const room = ws.room;
+        if (!room || ws.role !== 'host') return send(ws, { t: 'recorded', ok: false, error: 'Only the table can save the game' });
+        if (!accounts) return send(ws, { t: 'recorded', ok: false, error: 'Player accounts are not set up' });
+        if (room.recorded === room.game.startedAt) return send(ws, { t: 'recorded', ok: false, error: 'This game is already saved' });
+        const stamp = room.game.startedAt;
+        room.recorded = stamp;
+        accounts.record(room.game, Number(m.winner)).then(
+          (n) => send(ws, { t: 'recorded', ok: true, players: n }),
+          (e) => { console.error('v1 record failed', e.message); if (room.recorded === stamp) room.recorded = 0; send(ws, { t: 'recorded', ok: false, error: 'Could not save the game' }); },
+        );
         return;
       }
       case 'leave': {

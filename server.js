@@ -13,6 +13,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const { WebSocketServer, WebSocket } = require('ws');
 const { attachV1 } = require('./v1-server');
+const { createAccounts } = require('./v1-accounts');
 
 const MASTER_PIN = process.env.MASTER_PIN || '1234';
 const STARTING_LIFE = 40;
@@ -26,6 +27,8 @@ app.get('/tablet', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tabl
 app.get('/tv2', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tv2.html')));
 app.get('/v1/tv', (_, res) => res.sendFile(path.join(__dirname, 'public', 'v1', 'tv.html')));
 app.get('/healthz', (_, res) => res.send('ok'));
+const accounts = createAccounts();
+app.use('/v1/api', accounts.router);
 
 // Lists sound files in public/sounds grouped by category prefix.
 // Naming: damage-1.mp3, damage-2.mp3, turn-1.mp3, timer-1.mp3, timerend-1.mp3 ...
@@ -45,7 +48,7 @@ app.get('/sounds-list', (_, res) => {
 
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
-const v1 = attachV1(server);
+const v1 = attachV1(server, accounts);
 // one HTTP server, two sockets: /v1/ws for the new app, everything else for the legacy app
 server.on('upgrade', (req, socket, head) => {
   const target = (req.url || '').split('?')[0] === '/v1/ws' ? v1.wss : wss;
