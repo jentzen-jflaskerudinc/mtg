@@ -23,11 +23,27 @@ const DEFAULT_TIMER_SECONDS = 300;
 
 const app = express();
 app.set('trust proxy', 1); // Render sits behind one proxy; needed for per-device limits
+// ---- Companion v1 build stamp: lets an installed app notice a new deploy and reload itself ----
+const V1_DIR = path.join(__dirname, 'public', 'v1');
+const V1_BUILD = (() => {
+  const h = require('crypto').createHash('sha1');
+  for (const f of ['app.bundle.js', 'game.compat.js', 'style.css', 'index.html', 'tv.html', 'sw.js']) {
+    try { h.update(require('fs').readFileSync(path.join(V1_DIR, f))); } catch {}
+  }
+  return h.digest('hex').slice(0, 12);
+})();
+const v1Page = (file) => {
+  const html = require('fs').readFileSync(path.join(V1_DIR, file), 'utf8').replace('<head>', '<head>\n<meta name="build" content="' + V1_BUILD + '">');
+  return (_, res) => res.set('Cache-Control', 'no-cache').type('html').send(html);
+};
+app.get(['/v1', '/v1/', '/v1/index.html'], v1Page('index.html'));
+app.get('/v1/tv', v1Page('tv.html'));
+app.get('/v1/api/version', (_, res) => res.set('Cache-Control', 'no-store').json({ build: V1_BUILD }));
+app.get('/v1/sw.js', (_, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(V1_DIR, 'sw.js')));
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/tv', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tv.html')));
 app.get('/tablet', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tablet.html')));
 app.get('/tv2', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tv2.html')));
-app.get('/v1/tv', (_, res) => res.sendFile(path.join(__dirname, 'public', 'v1', 'tv.html')));
 app.get('/healthz', (_, res) => res.send('ok'));
 const accounts = createAccounts();
 app.use('/v1/api', createAsk().router);

@@ -259,6 +259,18 @@ function client() {
   await sleep(120);
   check('a refused action is still acknowledged', ackHost.last('state').ack === 3 && ackHost.game.seats[0].life === 38);
 
+  // ---- installable app and auto-update ----
+  const BASE = API.replace('/v1/api/', '');
+  const ver = await (await fetch(API + 'version')).json();
+  const page = await (await fetch(BASE + '/v1/')).text();
+  check('the page carries the build the server reports', /^[0-9a-f]{12}$/.test(ver.build) && page.includes('name="build" content="' + ver.build + '"'));
+  const tvPage = await (await fetch(BASE + '/v1/tv')).text();
+  check('the TV page carries the build too', tvPage.includes('content="' + ver.build + '"'));
+  const man = await (await fetch(BASE + '/v1/manifest.json')).json();
+  check('the manifest is installable (name, start, standalone display, 192 and 512 icons)', man.name && man.start_url === '/v1/' && man.scope === '/v1/' && ['fullscreen', 'standalone'].includes(man.display) && ['192x192', '512x512'].every((z) => man.icons.some((i) => i.sizes === z && i.purpose === 'any')));
+  const swRes = await fetch(BASE + '/v1/sw.js');
+  check('the service worker is served fresh', swRes.ok && /no-cache/.test(swRes.headers.get('cache-control') || ''));
+
   // ---- Google sign-in ----
   const cfg = await (await fetch(API + 'config')).json();
   const gTry = await post('google', { credential: 'x'.repeat(200) });

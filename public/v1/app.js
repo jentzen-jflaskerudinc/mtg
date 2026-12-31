@@ -448,6 +448,33 @@ let installEvt = null;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; set({}); });
 addEventListener('appinstalled', () => { installEvt = null; toast('Installed. Open MTG from your home screen.'); });
 if (!PREVIEW && 'serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/v1/sw.js', { scope: '/v1/' }).catch(() => {}));
+// ---- Auto-update: an installed app that stays open still picks up each deploy ----
+// The page carries the build it was served with; when the server reports a newer one the app saves
+// and reloads itself, at once if it has just been reopened, otherwise after 20 quiet seconds.
+const BUILD = ((document.querySelector('meta[name="build"]') || {}).content) || '';
+let newBuild = '', lastTouch = Date.now();
+function applyUpdate(now) {
+  if (!newBuild) return;
+  const el = document.activeElement;
+  if (el && /^(INPUT|TEXTAREA)$/.test(el.tagName)) return;           // never while someone is typing
+  if (!now && Date.now() - lastTouch < 20000) return;                 // never between taps
+  try { if (sessionStorage.getItem('mtg1.updatedTo') === newBuild) return; sessionStorage.setItem('mtg1.updatedTo', newBuild); } catch { return; }
+  saveNow();
+  location.reload();
+}
+async function checkBuild(now) {
+  if (!BUILD) return;
+  try {
+    const r = await fetch('/v1/api/version', { cache: 'no-store' });
+    const j = await r.json();
+    if (j && j.build && j.build !== BUILD) { newBuild = j.build; applyUpdate(now); }
+  } catch {}
+}
+if (!PREVIEW && BUILD) {
+  addEventListener('pointerdown', () => { lastTouch = Date.now(); }, true);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkBuild(true); });
+  setInterval(() => (newBuild ? applyUpdate(false) : checkBuild(false)), 60000);
+}
 function InstallRow() {
   useStore();
   const [help, setHelp] = useState(false);

@@ -932,6 +932,44 @@
   });
   if (!PREVIEW && "serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("/v1/sw.js", { scope: "/v1/" }).catch(() => {
   }));
+  var BUILD = (document.querySelector('meta[name="build"]') || {}).content || "";
+  var newBuild = "";
+  var lastTouch = Date.now();
+  function applyUpdate(now) {
+    if (!newBuild) return;
+    const el = document.activeElement;
+    if (el && /^(INPUT|TEXTAREA)$/.test(el.tagName)) return;
+    if (!now && Date.now() - lastTouch < 2e4) return;
+    try {
+      if (sessionStorage.getItem("mtg1.updatedTo") === newBuild) return;
+      sessionStorage.setItem("mtg1.updatedTo", newBuild);
+    } catch (e2) {
+      return;
+    }
+    saveNow();
+    location.reload();
+  }
+  async function checkBuild(now) {
+    if (!BUILD) return;
+    try {
+      const r2 = await fetch("/v1/api/version", { cache: "no-store" });
+      const j2 = await r2.json();
+      if (j2 && j2.build && j2.build !== BUILD) {
+        newBuild = j2.build;
+        applyUpdate(now);
+      }
+    } catch (e2) {
+    }
+  }
+  if (!PREVIEW && BUILD) {
+    addEventListener("pointerdown", () => {
+      lastTouch = Date.now();
+    }, true);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) checkBuild(true);
+    });
+    setInterval(() => newBuild ? applyUpdate(false) : checkBuild(false), 6e4);
+  }
   function InstallRow() {
     useStore();
     const [help, setHelp] = G(false);
