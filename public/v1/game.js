@@ -6,7 +6,7 @@
   if (typeof module === 'object' && module.exports) module.exports = factory();
   else root.MTG = factory();
 })(typeof self !== 'undefined' ? self : this, function () {
-  const MAX_SEATS = 4;
+  const MAX_SEATS = 6;
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
   const COUNTERS = [

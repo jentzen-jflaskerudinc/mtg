@@ -3,6 +3,9 @@ import { html, render, useState, useEffect, useRef } from './vendor/preact-htm.j
 
 const MTG = window.MTG;
 const PREVIEW = !!window.MTG_PREVIEW;
+// Turn tracking (End Turn button, whose-turn highlight, turn timer, extra turns) is switched off:
+// at a real table nobody taps a button to pass the turn. Flip to true to bring it all back.
+const TURNS = false;
 const IS_TV = !!window.MTG_TV;
 
 // ---------- storage (never trusted, may be unavailable) ----------
@@ -268,16 +271,16 @@ function Setup() {
     <${Title} sub="COMPANION APP" />
     <div class="card mgrCard frame9"><div class="cardBody">
       <div class="row"><span class="lbl">PLAYERS</span>
-        <${Stepper} label="players" value=${s.players} onMinus=${() => upd({ players: clamp(s.players - 1, 1, 4) })} onPlus=${() => upd({ players: clamp(s.players + 1, 1, 4) })} /></div>
+        <${Stepper} label="players" value=${s.players} onMinus=${() => upd({ players: clamp(s.players - 1, 1, MTG.MAX_SEATS) })} onPlus=${() => upd({ players: clamp(s.players + 1, 1, MTG.MAX_SEATS) })} /></div>
       <div class="row"><span class="lbl">STARTING LIFE</span>
         <${Stepper} label="starting life" value=${s.life} onMinus=${() => upd({ life: clamp(s.life - 5, 5, 200) })} onPlus=${() => upd({ life: clamp(s.life + 5, 5, 200) })} /></div>
-      <div class="row">
+      ${TURNS && html`<div class="row">
         <div class="col" style="gap:14px"><span class="lbl">TURN TIMER</span><span class="sub" style=${{ opacity: s.timerOn ? 1 : 0.35 }}>MIN PER TURN</span></div>
         <div class="col" style="align-items:flex-end;gap:6px">
           <${Switch} label="Turn timer" on=${s.timerOn} onToggle=${() => upd({ timerOn: !s.timerOn })} />
           <${Stepper} small label="minutes" value=${s.mins} disabled=${!s.timerOn} onMinus=${() => upd({ mins: clamp(s.mins - 1, 1, 30) })} onPlus=${() => upd({ mins: clamp(s.mins + 1, 1, 30) })} />
         </div>
-      </div>
+      </div>`}
       <div class="row"><div class="col"><span class="lbl">COMMANDER</span><span class="sub">DAMAGE & TAX</span></div>
         <${Switch} label="Commander" on=${s.commander} onToggle=${() => upd({ commander: !s.commander })} /></div>
       <div class="col" style="gap:18px;padding-top:22px">
@@ -321,7 +324,7 @@ function Host() {
       ${locked && html`<div class="ruled" style="padding:6px 0 18px"><input class="field text" type="password" aria-label="Game password" placeholder="Set a password" value=${pw} onInput=${(e) => setPw(e.target.value)} /></div>`}
       <div class="row"><div class="col"><span class="lbl">SPECTATORS</span><span class="sub">${spec ? 'CAN WATCH WITHOUT A SEAT' : 'PLAYERS ONLY'}</span></div>
         <${Switch} label="Allow spectators" on=${spec} onToggle=${() => setSpec(!spec)} /></div>
-      <div class="hint" style="padding-top:6px">Players, life, turn timer and commander come from the setup screen.</div>
+      <div class="hint" style="padding-top:6px">Players, life and commander come from the setup screen.</div>
       <div class="err">${err}</div>
       <div class="col" style="gap:18px">
         <button class="goldBtn goldTex" disabled=${busy} onClick=${create}>${busy ? 'CREATING…' : 'CREATE GAME'}</button>
@@ -386,6 +389,7 @@ function quadsAll(W, H) {
   const m = 20, gap = 18;
   const cw = (W - 2 * m - gap) / 2, rh = (H - 2 * m - gap) / 2;
   const x2 = m + cw + gap, y2 = m + rh + gap;
+  const tw = (W - 2 * m - 2 * gap) / 3, x3 = (k) => m + k * (tw + gap);
   return {
     bl: { x: m, y: y2, w: cw, h: rh, rot: 0 },
     br: { x: x2, y: y2, w: cw, h: rh, rot: 0 },
@@ -394,11 +398,25 @@ function quadsAll(W, H) {
     bottom: { x: m, y: y2, w: W - 2 * m, h: rh, rot: 0, wide: true },
     top: { x: m, y: m, w: W - 2 * m, h: rh, rot: 180, wide: true },
     solo: { x: m, y: m, w: W - 2 * m, h: H - 2 * m, rot: 0, wide: true, solo: true },
+    // thirds for 5 and 6 players; the middle seats stop short of the End Turn button
+    t3l: { x: m, y: m, w: tw, h: rh, rot: 180, fit: true },
+    t3m: { x: x3(1), y: m, w: tw, h: rh - NOTCH, rot: 180, fit: true },
+    t3r: { x: x3(2), y: m, w: tw, h: rh, rot: 180, fit: true },
+    b3l: { x: m, y: y2, w: tw, h: rh, rot: 0, fit: true },
+    b3m: { x: x3(1), y: y2 + NOTCH, w: tw, h: rh - NOTCH, rot: 0, fit: true },
+    b3r: { x: x3(2), y: y2, w: tw, h: rh, rot: 0, fit: true },
   };
 }
 // seat order runs clockwise around the table (Magic passes the turn to the left)
-const LAYOUTS = { 1: ['solo'], 2: ['bottom', 'top'], 3: ['bottom', 'tl', 'tr'], 4: ['bl', 'tl', 'tr', 'br'] };
-const seatRot = (n, i) => (['tr', 'tl', 'top'].includes((LAYOUTS[n] || LAYOUTS[4])[i]) ? 180 : 0);
+const NOTCH = TURNS ? 110 : 0;
+const LAYOUTS = {
+  1: ['solo'], 2: ['bottom', 'top'], 3: ['bottom', 'tl', 'tr'], 4: ['bl', 'tl', 'tr', 'br'],
+  5: ['bl', 't3l', 't3m', 't3r', 'br'], 6: ['b3l', 't3l', 't3m', 't3r', 'b3r', 'b3m'],
+};
+// a seat is drawn at no less than this size, then shrunk to fit a smaller space (q.fit)
+const SEAT_MIN_W = 560, SEAT_MIN_H = 400;
+const fitScale = (w, h) => Math.min(1, w / SEAT_MIN_W, h / SEAT_MIN_H);
+const seatRot = (n, i) => (['tr', 'tl', 'top', 't3l', 't3m', 't3r'].includes((LAYOUTS[n] || LAYOUTS[4])[i]) ? 180 : 0);
 const quadsFor = (n, W, H) => { const Q = quadsAll(W, H); return (LAYOUTS[n] || LAYOUTS[4]).map((k) => Q[k]); };
 
 // running "+3 / −2" next to the life total, cleared after a pause
@@ -437,9 +455,13 @@ function Seat({ g, i, q, onMenu, canEdit, showActive }) {
   const detPos = q.wide && !q.solo ? 'left: 60px; width: 520px' : 'left: 130px; right: 130px';
   const cmdr = g.settings.commander;
   const art = s.cmdrs[0] && (s.cmdrs[0].art || s.cmdrs[0].image);
-  const compact = q.h < 440; // short seats (phones): menu button moves to the corner
+  const fs = q.fit ? fitScale(q.w, q.h) : 1;
+  const iw = q.w / fs, ih = q.h / fs; // the size the seat is laid out at before shrinking
+  const compact = ih < 440; // short seats (phones): menu button moves to the corner
+  const inStyle = fs === 1 ? { transform: q.rot ? 'rotate(180deg)' : 'none' }
+    : { right: 'auto', bottom: 'auto', width: iw + 'px', height: ih + 'px', transformOrigin: '0 0', transform: (q.rot ? `translate(${q.w}px,${q.h}px) rotate(180deg) ` : '') + `scale(${fs})` };
   return html`<div class="seat" style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`}>
-    <div class="seatIn" style=${{ transform: q.rot ? 'rotate(180deg)' : 'none' }}>
+    <div class="seatIn" style=${inStyle}>
       ${art && html`<div class="seatArt" aria-hidden="true" style=${{ backgroundImage: `url("${art}")` }}></div>`}
       <div class="seatShade" aria-hidden="true"></div>
       ${showActive && html`<div class="activeEdge" aria-hidden="true"></div>`}
@@ -520,9 +542,9 @@ function Table() {
   return html`<${Stage} turnPortrait minRatio=${1.25} render=${(W, H) => {
     const quads = quadsFor(n, W, H);
     return html`<div class="tbl" style=${`position:relative;width:${W}px;height:${H}px;overflow:hidden`}>
-    ${quads.map((q, i) => html`<${Seat} key=${i} g=${g} i=${i} q=${q} canEdit=${true} showActive=${n > 1 && g.active === i && !MTG.isDead(g, i)} onMenu=${setMenu} />`)}
-    ${n > 1 && html`<${EndTurn} g=${g} x=${W / 2} y=${H / 2} enabled=${true} />`}
-    ${n === 1 && timerOn && html`<${SoloClock} g=${g} />`}
+    ${quads.map((q, i) => html`<${Seat} key=${i} g=${g} i=${i} q=${q} canEdit=${true} showActive=${TURNS && n > 1 && g.active === i && !MTG.isDead(g, i)} onMenu=${setMenu} />`)}
+    ${TURNS && n > 1 && html`<${EndTurn} g=${g} x=${W / 2} y=${H / 2} enabled=${true} />`}
+    ${TURNS && n === 1 && timerOn && html`<${SoloClock} g=${g} />`}
     ${PREVIEW && html`<${PreviewBar} />`}
   </div>`;
   }} />
@@ -537,14 +559,24 @@ function SoloClock({ g }) {
 // phone grid: everyone upright. Wide screens use the table's quarters; tall screens stack seats with End Turn in the middle.
 function phoneGrid(n, W, H) {
   const m = 20, gap = 18;
-  if (W >= H) return { quads: quadsFor(n, W, H).map((q) => ({ ...q, rot: 0 })), et: { x: W / 2, y: H / 2, s: 0.9 } };
-  const strip = n > 1 ? 200 : 0, half = Math.ceil(n / 2);
-  const h = (H - 2 * m - gap * (n - 1) - strip) / n;
+  if (W >= H) return { quads: quadsFor(n, W, H).map((q) => ({ ...q, rot: 0, fit: true })), et: { x: W / 2, y: H / 2, s: 0.9 } };
+  const strip = TURNS && n > 1 ? 200 : 0;
+  // one column while the seats stay readable; two columns once a single column would squeeze them
+  const lay = (cols) => {
+    const rows = Math.ceil(n / cols);
+    const w = (W - 2 * m - gap * (cols - 1)) / cols, h = (H - 2 * m - gap * (rows - 1) - strip) / rows;
+    return { cols, rows, w, h, s: fitScale(w, h) };
+  };
+  const one = lay(1), two = lay(2);
+  const L = n > 2 && two.s > one.s + 0.01 ? two : one;
+  const split = Math.ceil(L.rows / 2);
   const quads = []; let y = m, etY = H / 2;
-  for (let k = 0; k < n; k++) {
-    quads.push({ x: m, y, w: W - 2 * m, h, rot: 0 });
-    y += h + gap;
-    if (k === half - 1 && strip) { etY = y - gap / 2 + strip / 2; y += strip; }
+  for (let r = 0; r < L.rows; r++) {
+    const inRow = Math.min(L.cols, n - r * L.cols);
+    const w = (W - 2 * m - gap * (inRow - 1)) / inRow; // a lone seat on the last row takes the full width
+    for (let c = 0; c < inRow; c++) quads.push({ x: m + c * (w + gap), y, w, h: L.h, rot: 0, fit: true });
+    y += L.h + gap;
+    if (r === split - 1 && strip) { etY = y - gap / 2 + strip / 2; y += strip; }
   }
   return { quads, et: { x: W / 2, y: etY, s: 0.8 } };
 }
@@ -563,7 +595,7 @@ function PlayerView() {
   const grid = gridPref || !seated;
   const sit = (k) => { set({ seat: k }); net.send({ t: 'sit', seat: k }); }; // the server moves your whole seat with you
   const n = g.seats.length;
-  const mine = seated && g.active === i;
+  const mine = TURNS && seated && g.active === i;
   const toggle = seated && html`<button class="viewToggle" onClick=${flip} aria-label=${grid ? 'Show only my seat' : 'Show all players'}>
     ${grid ? html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>MY SEAT`
       : html`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="3" width="8" height="8" rx="1"></rect><rect x="3" y="13" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect></svg>`}</button>`;
@@ -573,13 +605,13 @@ function PlayerView() {
     return html`<${Stage} min=${900} render=${(W, H) => {
       const L = phoneGrid(n, W, H);
       return html`<div class="tbl" style=${`position:relative;width:${W}px;height:${H}px;overflow:hidden`}>
-        ${L.quads.map((q, k) => html`<${Seat} key=${k} g=${g} i=${k} q=${q} canEdit=${seated} showActive=${n > 1 && g.active === k && !MTG.isDead(g, k)} onMenu=${setMenu} />`)}
+        ${L.quads.map((q, k) => html`<${Seat} key=${k} g=${g} i=${k} q=${q} canEdit=${seated} showActive=${TURNS && n > 1 && g.active === k && !MTG.isDead(g, k)} onMenu=${setMenu} />`)}
         ${L.quads.map((q, k) => k === i || g.seats[k].owner ? null : !seated
           ? html`<button class="sitHere" style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`} onClick=${() => sit(k)}>
               <span class="goldBtn goldTex" style="width:auto;padding:0 34px">SIT HERE</span></button>`
           : html`<div style=${`position:absolute;left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px;pointer-events:none;z-index:8`}>
-              <button class="movePill" style="left:auto;right:18px" onClick=${() => sit(k)}>MOVE HERE</button></div>`)}
-        ${n > 1 && html`<div style=${`position:absolute;left:${L.et.x}px;top:${L.et.y}px;transform:scale(${L.et.s});z-index:12`}><${EndTurn} g=${g} x=${0} y=${0} enabled=${seated} /></div>`}
+              <button class="movePill" style=${q.w < 700 ? `left:50%;transform:translateX(-50%);top:${Math.round(q.h * 0.2)}px;white-space:nowrap` : 'left:auto;right:18px'} onClick=${() => sit(k)}>MOVE HERE</button></div>`)}
+        ${TURNS && n > 1 && html`<div style=${`position:absolute;left:${L.et.x}px;top:${L.et.y}px;transform:scale(${L.et.s});z-index:12`}><${EndTurn} g=${g} x=${0} y=${0} enabled=${seated} /></div>`}
       </div>`;
     }} />
     ${!seated && html`<div class="sitBanner">TAP AN OPEN SEAT TO SIT DOWN</div>`}${!st.conn && html`<div class="connDot" title="Reconnecting"></div>`}
@@ -590,7 +622,7 @@ function PlayerView() {
     const q = quadsAll(W, H).solo;
     return html`<div class="tbl" style=${`position:relative;width:${W}px;height:${H}px;overflow:hidden`}>
     <${Seat} g=${g} i=${i} q=${q} canEdit=${true} showActive=${mine} onMenu=${setMenu} />
-    ${mine ? html`<${EndTurn} g=${g} x=${tall ? W / 2 : W - 190} y=${tall ? H - 270 : 210} enabled=${true} />`
+    ${!TURNS ? null : mine ? html`<${EndTurn} g=${g} x=${tall ? W / 2 : W - 190} y=${tall ? H - 270 : 210} enabled=${true} />`
       : html`<div class="sub" style=${`position:absolute;${tall ? 'bottom:120px;left:0;right:0;text-align:center' : 'top:44px;right:60px'};z-index:6;font-size:15px`}>${MTG.seatLabel(g, g.active).toUpperCase()}'S TURN</div>`}
   </div>`;
   }} />
@@ -629,10 +661,10 @@ function Menu({ g, i, rot, isHost, onClose, onView }) {
   items.push({ label: 'COUNTERS', summary: ctrSum, t: 'ctr' });
   items.push({ label: 'STATUS', summary: statOn.map((f) => f.label).join(' · '), t: 'status' });
   const exN = MTG.extraCount(g, i);
-  if (n > 1) items.push({ label: 'EXTRA TURN', summary: exN ? exN + (exN > 1 ? ' EXTRA TURNS QUEUED' : ' EXTRA TURN QUEUED') : '', t: 'extra' });
+  if (TURNS && n > 1) items.push({ label: 'EXTRA TURN', summary: exN ? exN + (exN > 1 ? ' EXTRA TURNS QUEUED' : ' EXTRA TURN QUEUED') : '', t: 'extra' });
   if (onView) items.push({ label: 'SHOW ONLY MY SEAT', summary: 'ONE BIG LIFE TOTAL', fn: () => { onClose(); onView(); } });
   if (isHost) {
-    items.push({ label: 'TURN TIMER', summary: g.settings.timerOn ? g.settings.mins + ' MIN PER TURN' : 'OFF', t: 'timer' });
+    if (TURNS) items.push({ label: 'TURN TIMER', summary: g.settings.timerOn ? g.settings.mins + ' MIN PER TURN' : 'OFF', t: 'timer' });
     items.push({ label: local ? 'TV DISPLAY' : 'HOSTED GAME', summary: g.code ? 'CODE ' + g.code + (g.locked ? ' · PASSWORD ON' : '') : (st.conn ? 'CONNECTING…' : 'OFFLINE'), t: 'host' });
   }
 
@@ -934,12 +966,12 @@ function Tv({ g }) {
       ${quads.map((q, i) => html`<${TvSeat} key=${i} g=${g} i=${i} q=${q} />`)}
       <${Motes} g=${g} quads=${quads} W=${W} H=${H} />
       ${n > 1 && html`<div style=${`position:absolute;left:${W / 2}px;top:${H / 2}px;width:300px;height:0;margin-left:-150px;z-index:12`}>
-        <div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g, g.active).toUpperCase()}'S TURN</span></div>
+        ${TURNS && html`<div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g, g.active).toUpperCase()}'S TURN</span></div>
         <div style="position:absolute;left:0;right:0;top:-32px;height:63px;display:flex;justify-content:center">
           <div id="timerPlate" class=${rem !== null && rem <= 30 ? 'low' : ''}>${rem === null ? html`<span class="s">TURN ${g.round}</span>` : rem <= 0 ? html`<span class="s">TIME!</span>` : html`<span class="t">${fmt(rem)}</span>`}</div>
         </div>
-        ${(nextSeat !== g.active || up.extra) && html`<div style="position:absolute;left:-90px;right:-90px;top:44px;display:flex;justify-content:center"><span class="hubTag">NEXT · ${MTG.seatLabel(g, nextSeat).toUpperCase()}${up.extra ? ' · EXTRA TURN' : ''}</span></div>`}
-        ${g.code && html`<div style=${`position:absolute;left:-90px;right:-90px;top:${nextSeat !== g.active || up.extra ? 86 : 44}px;display:flex;justify-content:center`}><${CodeTag} g=${g} /></div>`}
+        ${(nextSeat !== g.active || up.extra) && html`<div style="position:absolute;left:-90px;right:-90px;top:44px;display:flex;justify-content:center"><span class="hubTag">NEXT · ${MTG.seatLabel(g, nextSeat).toUpperCase()}${up.extra ? ' · EXTRA TURN' : ''}</span></div>`}`}
+        ${g.code && html`<div style=${`position:absolute;left:-90px;right:-90px;top:${!TURNS ? -18 : nextSeat !== g.active || up.extra ? 86 : 44}px;display:flex;justify-content:center`}><${CodeTag} g=${g} /></div>`}
       </div>`}
       ${n === 1 && g.code && html`<div style="position:absolute;top:34px;right:44px;z-index:12"><${CodeTag} g=${g} /></div>`}
     ` : html`<${TvCommanders} g=${g} />`}
@@ -957,7 +989,7 @@ function TvSeat({ g, i, q }) {
     if (prev.current !== s.life && ref.current) { ref.current.classList.remove('bump'); void ref.current.offsetWidth; ref.current.classList.add('bump'); }
     prev.current = s.life;
   }, [s.life]);
-  const active = g.seats.length > 1 && g.active === i && !s.out;
+  const active = TURNS && g.seats.length > 1 && g.active === i && !s.out;
   const dead = MTG.isDead(g, i);
   const art = s.cmdrs[0] && (s.cmdrs[0].art || s.cmdrs[0].image);
   const chips = [];
@@ -999,7 +1031,7 @@ function TvCommanders({ g }) {
     <div class="cmdrRow">${g.seats.map((s, i) => {
       const c = s.cmdrs[0];
       const img = c && (c.image || c.art);
-      const a = g.active === i;
+      const a = TURNS && g.active === i;
       return html`<div class=${'cmdrCol' + (a ? ' active' : '')}><div class="cmdrCard">${img ? html`<img alt="" src=${img} />` : html`<div style="position:absolute;right:0;bottom:16px;left:0;text-align:center;font-size:10px;letter-spacing:0.18em;color:#5E574B">NO COMMANDER SET</div>`}</div>
         <div class="cn">${c ? c.name : '—'}</div><div class="pn">${MTG.seatLabel(g, i).toUpperCase()}${a ? ' · THEIR TURN' : ''}</div></div>`;
     })}</div>
@@ -1017,7 +1049,7 @@ function Motes({ g, quads, W = 1586, H = 992 }) {
     const motes = [];
     const spawn = (m, fresh) => {
       const { g: G, quads: Q } = live.current;
-      const c = Q[G.active];
+      const c = TURNS ? Q[G.active] : null;
       if (c && G.seats.length > 1 && Math.random() < 0.45) { m.x = c.x + Math.random() * c.w; m.y = c.y + (fresh ? Math.random() : 0.75 + Math.random() * 0.25) * c.h; }
       else { const L = live.current; m.x = Math.random() * L.W; m.y = fresh ? Math.random() * L.H : L.H + Math.random() * 40; }
       m.r = 0.8 + Math.random() * 2.2; m.vy = -(0.12 + Math.random() * 0.35); m.sw = Math.random() * 6.28; m.sws = 0.004 + Math.random() * 0.01;

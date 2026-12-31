@@ -368,6 +368,7 @@
   // public/v1/app.js
   var MTG = window.MTG;
   var PREVIEW = !!window.MTG_PREVIEW;
+  var TURNS = false;
   var IS_TV = !!window.MTG_TV;
   var store = {
     get(k2, d2) {
@@ -721,16 +722,16 @@
     <${Title} sub="COMPANION APP" />
     <div class="card mgrCard frame9"><div class="cardBody">
       <div class="row"><span class="lbl">PLAYERS</span>
-        <${Stepper} label="players" value=${s2.players} onMinus=${() => upd({ players: clamp(s2.players - 1, 1, 4) })} onPlus=${() => upd({ players: clamp(s2.players + 1, 1, 4) })} /></div>
+        <${Stepper} label="players" value=${s2.players} onMinus=${() => upd({ players: clamp(s2.players - 1, 1, MTG.MAX_SEATS) })} onPlus=${() => upd({ players: clamp(s2.players + 1, 1, MTG.MAX_SEATS) })} /></div>
       <div class="row"><span class="lbl">STARTING LIFE</span>
         <${Stepper} label="starting life" value=${s2.life} onMinus=${() => upd({ life: clamp(s2.life - 5, 5, 200) })} onPlus=${() => upd({ life: clamp(s2.life + 5, 5, 200) })} /></div>
-      <div class="row">
+      ${TURNS && fe`<div class="row">
         <div class="col" style="gap:14px"><span class="lbl">TURN TIMER</span><span class="sub" style=${{ opacity: s2.timerOn ? 1 : 0.35 }}>MIN PER TURN</span></div>
         <div class="col" style="align-items:flex-end;gap:6px">
           <${Switch} label="Turn timer" on=${s2.timerOn} onToggle=${() => upd({ timerOn: !s2.timerOn })} />
           <${Stepper} small label="minutes" value=${s2.mins} disabled=${!s2.timerOn} onMinus=${() => upd({ mins: clamp(s2.mins - 1, 1, 30) })} onPlus=${() => upd({ mins: clamp(s2.mins + 1, 1, 30) })} />
         </div>
-      </div>
+      </div>`}
       <div class="row"><div class="col"><span class="lbl">COMMANDER</span><span class="sub">DAMAGE & TAX</span></div>
         <${Switch} label="Commander" on=${s2.commander} onToggle=${() => upd({ commander: !s2.commander })} /></div>
       <div class="col" style="gap:18px;padding-top:22px">
@@ -776,7 +777,7 @@
       ${locked && fe`<div class="ruled" style="padding:6px 0 18px"><input class="field text" type="password" aria-label="Game password" placeholder="Set a password" value=${pw} onInput=${(e2) => setPw(e2.target.value)} /></div>`}
       <div class="row"><div class="col"><span class="lbl">SPECTATORS</span><span class="sub">${spec ? "CAN WATCH WITHOUT A SEAT" : "PLAYERS ONLY"}</span></div>
         <${Switch} label="Allow spectators" on=${spec} onToggle=${() => setSpec(!spec)} /></div>
-      <div class="hint" style="padding-top:6px">Players, life, turn timer and commander come from the setup screen.</div>
+      <div class="hint" style="padding-top:6px">Players, life and commander come from the setup screen.</div>
       <div class="err">${err}</div>
       <div class="col" style="gap:18px">
         <button class="goldBtn goldTex" disabled=${busy} onClick=${create}>${busy ? "CREATING\u2026" : "CREATE GAME"}</button>
@@ -848,6 +849,7 @@
     const m2 = 20, gap = 18;
     const cw = (W2 - 2 * m2 - gap) / 2, rh = (H2 - 2 * m2 - gap) / 2;
     const x2 = m2 + cw + gap, y2 = m2 + rh + gap;
+    const tw = (W2 - 2 * m2 - 2 * gap) / 3, x3 = (k2) => m2 + k2 * (tw + gap);
     return {
       bl: { x: m2, y: y2, w: cw, h: rh, rot: 0 },
       br: { x: x2, y: y2, w: cw, h: rh, rot: 0 },
@@ -855,11 +857,29 @@
       tl: { x: m2, y: m2, w: cw, h: rh, rot: 180 },
       bottom: { x: m2, y: y2, w: W2 - 2 * m2, h: rh, rot: 0, wide: true },
       top: { x: m2, y: m2, w: W2 - 2 * m2, h: rh, rot: 180, wide: true },
-      solo: { x: m2, y: m2, w: W2 - 2 * m2, h: H2 - 2 * m2, rot: 0, wide: true, solo: true }
+      solo: { x: m2, y: m2, w: W2 - 2 * m2, h: H2 - 2 * m2, rot: 0, wide: true, solo: true },
+      // thirds for 5 and 6 players; the middle seats stop short of the End Turn button
+      t3l: { x: m2, y: m2, w: tw, h: rh, rot: 180, fit: true },
+      t3m: { x: x3(1), y: m2, w: tw, h: rh - NOTCH, rot: 180, fit: true },
+      t3r: { x: x3(2), y: m2, w: tw, h: rh, rot: 180, fit: true },
+      b3l: { x: m2, y: y2, w: tw, h: rh, rot: 0, fit: true },
+      b3m: { x: x3(1), y: y2 + NOTCH, w: tw, h: rh - NOTCH, rot: 0, fit: true },
+      b3r: { x: x3(2), y: y2, w: tw, h: rh, rot: 0, fit: true }
     };
   }
-  var LAYOUTS = { 1: ["solo"], 2: ["bottom", "top"], 3: ["bottom", "tl", "tr"], 4: ["bl", "tl", "tr", "br"] };
-  var seatRot = (n2, i2) => ["tr", "tl", "top"].includes((LAYOUTS[n2] || LAYOUTS[4])[i2]) ? 180 : 0;
+  var NOTCH = TURNS ? 110 : 0;
+  var LAYOUTS = {
+    1: ["solo"],
+    2: ["bottom", "top"],
+    3: ["bottom", "tl", "tr"],
+    4: ["bl", "tl", "tr", "br"],
+    5: ["bl", "t3l", "t3m", "t3r", "br"],
+    6: ["b3l", "t3l", "t3m", "t3r", "b3r", "b3m"]
+  };
+  var SEAT_MIN_W = 560;
+  var SEAT_MIN_H = 400;
+  var fitScale = (w2, h2) => Math.min(1, w2 / SEAT_MIN_W, h2 / SEAT_MIN_H);
+  var seatRot = (n2, i2) => ["tr", "tl", "top", "t3l", "t3m", "t3r"].includes((LAYOUTS[n2] || LAYOUTS[4])[i2]) ? 180 : 0;
   var quadsFor = (n2, W2, H2) => {
     const Q2 = quadsAll(W2, H2);
     return (LAYOUTS[n2] || LAYOUTS[4]).map((k2) => Q2[k2]);
@@ -900,9 +920,12 @@
     const detPos = q2.wide && !q2.solo ? "left: 60px; width: 520px" : "left: 130px; right: 130px";
     const cmdr = g2.settings.commander;
     const art = s2.cmdrs[0] && (s2.cmdrs[0].art || s2.cmdrs[0].image);
-    const compact = q2.h < 440;
+    const fs = q2.fit ? fitScale(q2.w, q2.h) : 1;
+    const iw = q2.w / fs, ih = q2.h / fs;
+    const compact = ih < 440;
+    const inStyle = fs === 1 ? { transform: q2.rot ? "rotate(180deg)" : "none" } : { right: "auto", bottom: "auto", width: iw + "px", height: ih + "px", transformOrigin: "0 0", transform: (q2.rot ? `translate(${q2.w}px,${q2.h}px) rotate(180deg) ` : "") + `scale(${fs})` };
     return fe`<div class="seat" style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}>
-    <div class="seatIn" style=${{ transform: q2.rot ? "rotate(180deg)" : "none" }}>
+    <div class="seatIn" style=${inStyle}>
       ${art && fe`<div class="seatArt" aria-hidden="true" style=${{ backgroundImage: `url("${art}")` }}></div>`}
       <div class="seatShade" aria-hidden="true"></div>
       ${showActive && fe`<div class="activeEdge" aria-hidden="true"></div>`}
@@ -988,9 +1011,9 @@
     return fe`<${Stage} turnPortrait minRatio=${1.25} render=${(W2, H2) => {
       const quads = quadsFor(n2, W2, H2);
       return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
-    ${quads.map((q2, i2) => fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${q2} canEdit=${true} showActive=${n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`)}
-    ${n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
-    ${n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
+    ${quads.map((q2, i2) => fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${q2} canEdit=${true} showActive=${TURNS && n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`)}
+    ${TURNS && n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
+    ${TURNS && n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
     ${PREVIEW && fe`<${PreviewBar} />`}
   </div>`;
     }} />
@@ -1002,15 +1025,24 @@
   }
   function phoneGrid(n2, W2, H2) {
     const m2 = 20, gap = 18;
-    if (W2 >= H2) return { quads: quadsFor(n2, W2, H2).map((q2) => __spreadProps(__spreadValues({}, q2), { rot: 0 })), et: { x: W2 / 2, y: H2 / 2, s: 0.9 } };
-    const strip = n2 > 1 ? 200 : 0, half = Math.ceil(n2 / 2);
-    const h2 = (H2 - 2 * m2 - gap * (n2 - 1) - strip) / n2;
+    if (W2 >= H2) return { quads: quadsFor(n2, W2, H2).map((q2) => __spreadProps(__spreadValues({}, q2), { rot: 0, fit: true })), et: { x: W2 / 2, y: H2 / 2, s: 0.9 } };
+    const strip = TURNS && n2 > 1 ? 200 : 0;
+    const lay = (cols) => {
+      const rows = Math.ceil(n2 / cols);
+      const w2 = (W2 - 2 * m2 - gap * (cols - 1)) / cols, h2 = (H2 - 2 * m2 - gap * (rows - 1) - strip) / rows;
+      return { cols, rows, w: w2, h: h2, s: fitScale(w2, h2) };
+    };
+    const one = lay(1), two = lay(2);
+    const L2 = n2 > 2 && two.s > one.s + 0.01 ? two : one;
+    const split = Math.ceil(L2.rows / 2);
     const quads = [];
     let y2 = m2, etY = H2 / 2;
-    for (let k2 = 0; k2 < n2; k2++) {
-      quads.push({ x: m2, y: y2, w: W2 - 2 * m2, h: h2, rot: 0 });
-      y2 += h2 + gap;
-      if (k2 === half - 1 && strip) {
+    for (let r2 = 0; r2 < L2.rows; r2++) {
+      const inRow = Math.min(L2.cols, n2 - r2 * L2.cols);
+      const w2 = (W2 - 2 * m2 - gap * (inRow - 1)) / inRow;
+      for (let c2 = 0; c2 < inRow; c2++) quads.push({ x: m2 + c2 * (w2 + gap), y: y2, w: w2, h: L2.h, rot: 0, fit: true });
+      y2 += L2.h + gap;
+      if (r2 === split - 1 && strip) {
         etY = y2 - gap / 2 + strip / 2;
         y2 += strip;
       }
@@ -1036,7 +1068,7 @@
       net.send({ t: "sit", seat: k2 });
     };
     const n2 = g2.seats.length;
-    const mine = seated && g2.active === i2;
+    const mine = TURNS && seated && g2.active === i2;
     const toggle = seated && fe`<button class="viewToggle" onClick=${flip} aria-label=${grid ? "Show only my seat" : "Show all players"}>
     ${grid ? fe`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"></rect></svg>MY SEAT` : fe`<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1"></rect><rect x="13" y="3" width="8" height="8" rx="1"></rect><rect x="3" y="13" width="8" height="8" rx="1"></rect><rect x="13" y="13" width="8" height="8" rx="1"></rect></svg>`}</button>`;
     const turned = vp.h > vp.w;
@@ -1045,11 +1077,11 @@
       return fe`<${Stage} min=${900} render=${(W2, H2) => {
         const L2 = phoneGrid(n2, W2, H2);
         return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
-        ${L2.quads.map((q2, k2) => fe`<${Seat} key=${k2} g=${g2} i=${k2} q=${q2} canEdit=${seated} showActive=${n2 > 1 && g2.active === k2 && !MTG.isDead(g2, k2)} onMenu=${setMenu} />`)}
+        ${L2.quads.map((q2, k2) => fe`<${Seat} key=${k2} g=${g2} i=${k2} q=${q2} canEdit=${seated} showActive=${TURNS && n2 > 1 && g2.active === k2 && !MTG.isDead(g2, k2)} onMenu=${setMenu} />`)}
         ${L2.quads.map((q2, k2) => k2 === i2 || g2.seats[k2].owner ? null : !seated ? fe`<button class="sitHere" style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`} onClick=${() => sit(k2)}>
               <span class="goldBtn goldTex" style="width:auto;padding:0 34px">SIT HERE</span></button>` : fe`<div style=${`position:absolute;left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px;pointer-events:none;z-index:8`}>
-              <button class="movePill" style="left:auto;right:18px" onClick=${() => sit(k2)}>MOVE HERE</button></div>`)}
-        ${n2 > 1 && fe`<div style=${`position:absolute;left:${L2.et.x}px;top:${L2.et.y}px;transform:scale(${L2.et.s});z-index:12`}><${EndTurn} g=${g2} x=${0} y=${0} enabled=${seated} /></div>`}
+              <button class="movePill" style=${q2.w < 700 ? `left:50%;transform:translateX(-50%);top:${Math.round(q2.h * 0.2)}px;white-space:nowrap` : "left:auto;right:18px"} onClick=${() => sit(k2)}>MOVE HERE</button></div>`)}
+        ${TURNS && n2 > 1 && fe`<div style=${`position:absolute;left:${L2.et.x}px;top:${L2.et.y}px;transform:scale(${L2.et.s});z-index:12`}><${EndTurn} g=${g2} x=${0} y=${0} enabled=${seated} /></div>`}
       </div>`;
       }} />
     ${!seated && fe`<div class="sitBanner">TAP AN OPEN SEAT TO SIT DOWN</div>`}${!st.conn && fe`<div class="connDot" title="Reconnecting"></div>`}
@@ -1060,7 +1092,7 @@
       const q2 = quadsAll(W2, H2).solo;
       return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
     <${Seat} g=${g2} i=${i2} q=${q2} canEdit=${true} showActive=${mine} onMenu=${setMenu} />
-    ${mine ? fe`<${EndTurn} g=${g2} x=${tall ? W2 / 2 : W2 - 190} y=${tall ? H2 - 270 : 210} enabled=${true} />` : fe`<div class="sub" style=${`position:absolute;${tall ? "bottom:120px;left:0;right:0;text-align:center" : "top:44px;right:60px"};z-index:6;font-size:15px`}>${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</div>`}
+    ${!TURNS ? null : mine ? fe`<${EndTurn} g=${g2} x=${tall ? W2 / 2 : W2 - 190} y=${tall ? H2 - 270 : 210} enabled=${true} />` : fe`<div class="sub" style=${`position:absolute;${tall ? "bottom:120px;left:0;right:0;text-align:center" : "top:44px;right:60px"};z-index:6;font-size:15px`}>${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</div>`}
   </div>`;
     }} />
   ${overlay}
@@ -1101,13 +1133,13 @@
     items.push({ label: "COUNTERS", summary: ctrSum, t: "ctr" });
     items.push({ label: "STATUS", summary: statOn.map((f2) => f2.label).join(" \xB7 "), t: "status" });
     const exN = MTG.extraCount(g2, i2);
-    if (n2 > 1) items.push({ label: "EXTRA TURN", summary: exN ? exN + (exN > 1 ? " EXTRA TURNS QUEUED" : " EXTRA TURN QUEUED") : "", t: "extra" });
+    if (TURNS && n2 > 1) items.push({ label: "EXTRA TURN", summary: exN ? exN + (exN > 1 ? " EXTRA TURNS QUEUED" : " EXTRA TURN QUEUED") : "", t: "extra" });
     if (onView) items.push({ label: "SHOW ONLY MY SEAT", summary: "ONE BIG LIFE TOTAL", fn: () => {
       onClose();
       onView();
     } });
     if (isHost) {
-      items.push({ label: "TURN TIMER", summary: g2.settings.timerOn ? g2.settings.mins + " MIN PER TURN" : "OFF", t: "timer" });
+      if (TURNS) items.push({ label: "TURN TIMER", summary: g2.settings.timerOn ? g2.settings.mins + " MIN PER TURN" : "OFF", t: "timer" });
       items.push({ label: local ? "TV DISPLAY" : "HOSTED GAME", summary: g2.code ? "CODE " + g2.code + (g2.locked ? " \xB7 PASSWORD ON" : "") : st.conn ? "CONNECTING\u2026" : "OFFLINE", t: "host" });
     }
     const concede = () => {
@@ -1499,12 +1531,12 @@
       ${quads.map((q2, i2) => fe`<${TvSeat} key=${i2} g=${g2} i=${i2} q=${q2} />`)}
       <${Motes} g=${g2} quads=${quads} W=${W2} H=${H2} />
       ${n2 > 1 && fe`<div style=${`position:absolute;left:${W2 / 2}px;top:${H2 / 2}px;width:300px;height:0;margin-left:-150px;z-index:12`}>
-        <div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</span></div>
+        ${TURNS && fe`<div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</span></div>
         <div style="position:absolute;left:0;right:0;top:-32px;height:63px;display:flex;justify-content:center">
           <div id="timerPlate" class=${rem !== null && rem <= 30 ? "low" : ""}>${rem === null ? fe`<span class="s">TURN ${g2.round}</span>` : rem <= 0 ? fe`<span class="s">TIME!</span>` : fe`<span class="t">${fmt(rem)}</span>`}</div>
         </div>
-        ${(nextSeat !== g2.active || up.extra) && fe`<div style="position:absolute;left:-90px;right:-90px;top:44px;display:flex;justify-content:center"><span class="hubTag">NEXT · ${MTG.seatLabel(g2, nextSeat).toUpperCase()}${up.extra ? " \xB7 EXTRA TURN" : ""}</span></div>`}
-        ${g2.code && fe`<div style=${`position:absolute;left:-90px;right:-90px;top:${nextSeat !== g2.active || up.extra ? 86 : 44}px;display:flex;justify-content:center`}><${CodeTag} g=${g2} /></div>`}
+        ${(nextSeat !== g2.active || up.extra) && fe`<div style="position:absolute;left:-90px;right:-90px;top:44px;display:flex;justify-content:center"><span class="hubTag">NEXT · ${MTG.seatLabel(g2, nextSeat).toUpperCase()}${up.extra ? " \xB7 EXTRA TURN" : ""}</span></div>`}`}
+        ${g2.code && fe`<div style=${`position:absolute;left:-90px;right:-90px;top:${!TURNS ? -18 : nextSeat !== g2.active || up.extra ? 86 : 44}px;display:flex;justify-content:center`}><${CodeTag} g=${g2} /></div>`}
       </div>`}
       ${n2 === 1 && g2.code && fe`<div style="position:absolute;top:34px;right:44px;z-index:12"><${CodeTag} g=${g2} /></div>`}
     ` : fe`<${TvCommanders} g=${g2} />`}
@@ -1526,7 +1558,7 @@
       }
       prev.current = s2.life;
     }, [s2.life]);
-    const active = g2.seats.length > 1 && g2.active === i2 && !s2.out;
+    const active = TURNS && g2.seats.length > 1 && g2.active === i2 && !s2.out;
     const dead = MTG.isDead(g2, i2);
     const art = s2.cmdrs[0] && (s2.cmdrs[0].art || s2.cmdrs[0].image);
     const chips = [];
@@ -1570,7 +1602,7 @@
     <div class="cmdrRow">${g2.seats.map((s2, i2) => {
       const c2 = s2.cmdrs[0];
       const img = c2 && (c2.image || c2.art);
-      const a2 = g2.active === i2;
+      const a2 = TURNS && g2.active === i2;
       return fe`<div class=${"cmdrCol" + (a2 ? " active" : "")}><div class="cmdrCard">${img ? fe`<img alt="" src=${img} />` : fe`<div style="position:absolute;right:0;bottom:16px;left:0;text-align:center;font-size:10px;letter-spacing:0.18em;color:#5E574B">NO COMMANDER SET</div>`}</div>
         <div class="cn">${c2 ? c2.name : "\u2014"}</div><div class="pn">${MTG.seatLabel(g2, i2).toUpperCase()}${a2 ? " \xB7 THEIR TURN" : ""}</div></div>`;
     })}</div>
@@ -1589,7 +1621,7 @@
       const motes = [];
       const spawn = (m2, fresh) => {
         const { g: G2, quads: Q2 } = live.current;
-        const c2 = Q2[G2.active];
+        const c2 = TURNS ? Q2[G2.active] : null;
         if (c2 && G2.seats.length > 1 && Math.random() < 0.45) {
           m2.x = c2.x + Math.random() * c2.w;
           m2.y = c2.y + (fresh ? Math.random() : 0.75 + Math.random() * 0.25) * c2.h;
