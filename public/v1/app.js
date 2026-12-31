@@ -442,7 +442,7 @@ const tvUrl = (code) => `${location.origin}/v1/tv${code ? '#/tv/' + code : ''}`;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 // ---------- install as an app ----------
-const standalone = () => matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
+const standalone = () => /MTGCompanionApp/.test(navigator.userAgent) || matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || navigator.standalone === true;
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let installEvt = null;
 addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; set({}); });

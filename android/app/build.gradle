@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+// The app is a full-screen shell around the hosted companion, so each server deploy updates it.
+// versionCode comes from the CI run number; the signing key comes from CI secrets when present.
+def ksFile = System.getenv('MTG_KEYSTORE_FILE')
+
+android {
+    namespace 'com.jflaskerud.mtgcompanion'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.jflaskerud.mtgcompanion'
+        minSdk 24
+        targetSdk 34
+        versionCode((System.getenv('MTG_VERSION_CODE') ?: '1') as int)
+        versionName '1.' + (System.getenv('MTG_VERSION_CODE') ?: '0')
+    }
+
+    signingConfigs {
+        release {
+            if (ksFile) {
+                storeFile file(ksFile)
+                storeType 'pkcs12'
+                storePassword System.getenv('MTG_KEYSTORE_PASSWORD')
+                keyAlias 'mtg'
+                keyPassword System.getenv('MTG_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig ksFile ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
