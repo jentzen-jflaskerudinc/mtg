@@ -6,7 +6,7 @@
  * commander with one tap.
  *
  * Storage: one JSON document per player in Postgres (DATABASE_URL). Without DATABASE_URL everything is
- * kept in memory and is lost on restart — fine for local development, not for the live app.
+ * kept in data/accounts.json — fine for local development, not for a host whose disk is wiped on deploy.
  */
 const crypto = require('crypto');
 const express = require('express');
@@ -19,13 +19,25 @@ const LOCK_MS = 10 * 60 * 1000;
 function makeStore() {
   const url = process.env.DATABASE_URL;
   if (!url) {
-    console.warn('v1 accounts: DATABASE_URL is not set, accounts are kept in memory and lost on restart');
-    const m = new Map();
+    // no database: keep accounts in a file beside the server, so they survive a restart.
+    // A host with a throwaway disk (Render without a database) still loses the file on every deploy.
+    const fs = require('fs');
+    const file = process.env.ACCOUNTS_FILE || require('path').join(__dirname, 'data', 'accounts.json');
+    let m = new Map();
+    try { m = new Map(Object.entries(JSON.parse(fs.readFileSync(file, 'utf8')))); } catch {}
+    console.warn('v1 accounts: DATABASE_URL is not set, accounts are kept in ' + file);
+    let timer = null;
+    const flush = () => {
+      timer = null;
+      try { fs.mkdirSync(require('path').dirname(file), { recursive: true }); fs.writeFileSync(file + '.tmp', JSON.stringify(Object.fromEntries(m))); fs.renameSync(file + '.tmp', file); }
+      catch (e) { console.error('v1 accounts: could not write ' + file, e.message); }
+    };
+    const dirty = () => { if (!timer) timer = setTimeout(flush, 200); };
     return {
       persistent: false,
-      get: async (k) => (m.has(k) ? JSON.parse(m.get(k)) : null),
-      set: async (k, v) => { m.set(k, JSON.stringify(v)); },
-      del: async (k) => { m.delete(k); },
+      get: async (k) => (m.has(k) ? JSON.parse(JSON.stringify(m.get(k))) : null),
+      set: async (k, v) => { m.set(k, JSON.parse(JSON.stringify(v))); dirty(); },
+      del: async (k) => { m.delete(k); dirty(); },
     };
   }
   const { Pool } = require('pg');
