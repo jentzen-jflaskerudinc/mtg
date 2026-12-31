@@ -33,6 +33,7 @@ const S = {
   accounts: store.get('accounts', []), // players signed in on this device: [{ key, name, token }]
   profiles: {},        // their saved commanders and records, by account key
   ask: false,          // the rules-question panel is open
+  askOn: false,        // the server has an API key, so the ask button is shown
   savedGame: 0,        // startedAt of the game already saved to player records
   tvId: '',            // on the TV page: this TV's own code
   cast: false,         // on the TV page: the game on screen was sent here by a tablet
@@ -857,8 +858,8 @@ function Table() {
     ${drag && (() => { const q = slots[slotOf(drag.from)]; return html`<div class="dropSlot" style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`}></div>`; })()}
     ${TURNS && n > 1 && html`<${EndTurn} g=${g} x=${W / 2} y=${H / 2} enabled=${true} />`}
     ${TURNS && n === 1 && timerOn && html`<${SoloClock} g=${g} />`}
-    ${!PREVIEW && !TURNS && !drag && html`<${TvButton} x=${slots.spot.x - 42} y=${slots.spot.y} onPair=${() => { setMenuTab('host'); setMenu(0); }} />`}
-    ${!PREVIEW && !TURNS && !drag && html`<${AskButton} x=${slots.spot.x + 42} y=${slots.spot.y} />`}
+    ${!PREVIEW && !TURNS && !drag && html`<${TvButton} x=${slots.spot.x - (st.askOn ? 42 : 0)} y=${slots.spot.y} onPair=${() => { setMenuTab('host'); setMenu(0); }} />`}
+    ${!PREVIEW && !TURNS && !drag && st.askOn && html`<${AskButton} x=${slots.spot.x + 42} y=${slots.spot.y} />`}
     ${PREVIEW && html`<${PreviewBar} />`}
   </div>`;
   }} />
@@ -1289,6 +1290,7 @@ function say(text) {
     speechSynthesis.speak(u);
   } catch {}
 }
+if (!PREVIEW && !IS_TV) api('ask').then((r) => { if (r && r.on) set({ askOn: true }); });
 function AskButton({ x, y }) {
   return html`<button class="tvBtn askBtn" aria-label="Ask a rules question" style=${`left:${x}px;top:${y}px`} onClick=${() => set({ ask: true })}>
     <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>

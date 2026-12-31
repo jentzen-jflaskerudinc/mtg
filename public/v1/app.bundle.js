@@ -421,6 +421,8 @@
     // their saved commanders and records, by account key
     ask: false,
     // the rules-question panel is open
+    askOn: false,
+    // the server has an API key, so the ask button is shown
     savedGame: 0,
     // startedAt of the game already saved to player records
     tvId: "",
@@ -1400,11 +1402,11 @@
       })()}
     ${TURNS && n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
     ${TURNS && n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
-    ${!PREVIEW && !TURNS && !drag && fe`<${TvButton} x=${slots.spot.x - 42} y=${slots.spot.y} onPair=${() => {
+    ${!PREVIEW && !TURNS && !drag && fe`<${TvButton} x=${slots.spot.x - (st.askOn ? 42 : 0)} y=${slots.spot.y} onPair=${() => {
         setMenuTab("host");
         setMenu(0);
       }} />`}
-    ${!PREVIEW && !TURNS && !drag && fe`<${AskButton} x=${slots.spot.x + 42} y=${slots.spot.y} />`}
+    ${!PREVIEW && !TURNS && !drag && st.askOn && fe`<${AskButton} x=${slots.spot.x + 42} y=${slots.spot.y} />`}
     ${PREVIEW && fe`<${PreviewBar} />`}
   </div>`;
     }} />
@@ -1926,6 +1928,9 @@
     } catch (e2) {
     }
   }
+  if (!PREVIEW && !IS_TV) api("ask").then((r2) => {
+    if (r2 && r2.on) set({ askOn: true });
+  });
   function AskButton({ x: x2, y: y2 }) {
     return fe`<button class="tvBtn askBtn" aria-label="Ask a rules question" style=${`left:${x2}px;top:${y2}px`} onClick=${() => set({ ask: true })}>
     <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
