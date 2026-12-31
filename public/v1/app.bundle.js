@@ -1009,9 +1009,21 @@
     <button class="textBtn" style="height:44px" onClick=${onAction}>${action}</button>
   </div>`;
   }
+  var pctOf = (st) => st && st.games ? Math.round(100 * st.wins / st.games) : 0;
+  var lengthOf = (m2) => m2 >= 60 ? Math.floor(m2 / 60) + "H " + String(m2 % 60).padStart(2, "0") + "M" : m2 + "M";
+  function Podium({ r: r2, place, me }) {
+    return fe`<div class=${"podium p" + place + (me ? " me" : "")}>
+    <span class="avatar">${r2.icon || r2.name.slice(0, 1).toUpperCase()}</span>
+    <span class="rank">${place}</span>
+    <span class="who">${r2.name.toUpperCase()}</span>
+    <span class="pct">${r2.stats.games ? pctOf(r2.stats) + "%" : "\u2014"}</span>
+    <span class="sub">${r2.stats.games} GAME${r2.stats.games === 1 ? "" : "S"}</span>
+    <span class="wl"><b>${r2.stats.wins}</b> – <i>${r2.stats.games - r2.stats.wins}</i></span>
+  </div>`;
+  }
   function Profile({ k: k2 }) {
     const st = useStore();
-    const [tab, setTab] = G("commanders");
+    const [tab, setTab] = G("stats");
     const [picking, setPicking] = G(false);
     const [friend, setFriend] = G("");
     const [err, setErr] = G("");
@@ -1020,10 +1032,10 @@
     }, [k2]);
     const a2 = st.accounts.find((x2) => x2.key === k2);
     const p2 = st.profiles[k2];
-    const back = fe`<button class="flatLink back" onClick=${() => go("players")}><${Chevron} left />ALL PLAYERS</button>`;
-    if (!a2) return fe`<div class="tbl screen"><div class="tblBlur" aria-hidden="true"></div><${Title} sub="PLAYER" /><div class="card mgrCard frame9"><div class="cardBody"><div class="hint" style="padding:14px 0">This player is not signed in on this device.</div>${back}</div></div></div>`;
-    const post = async (path, body) => {
-      const e2 = await accountPost(k2, path, body);
+    if (!a2) return fe`<div class="prof tbl"><div class="profIn"><div class="profBar"><button class="profBack" aria-label="Back" onClick=${() => go("players")}><${Chevron} left /></button><span class="profName">PLAYER</span></div>
+    <div class="hint" style="padding:24px 4px">This player is not signed in on this device.</div></div></div>`;
+    const post = async (path, body2) => {
+      const e2 = await accountPost(k2, path, body2);
       setErr(e2);
       return !e2;
     };
@@ -1034,67 +1046,94 @@
       }
       if (await post("friend", { name })) setFriend("");
     };
-    const tabs = [["commanders", "COMMANDERS"], ["history", "HISTORY"], ["friends", "FRIENDS"]];
-    return fe`<div class="tbl screen">
-    <div class="tblBlur" aria-hidden="true"></div>
-    <${Title} sub="PLAYER PROFILE" />
-    <div class="card mgrCard frame9"><div class="cardBody">
-      <div style="display:flex;align-items:center;gap:16px;padding:10px 0 4px">
-        <button class="avatar big" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${p2 && p2.icon || a2.name.slice(0, 1).toUpperCase()}</button>
-        <div class="col" style="flex:1 1 0;min-width:0;gap:4px">
-          <span class="lbl" style="font-size:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a2.name.toUpperCase()}</span>
-          <span class="subGold">${p2 ? record(p2.stats) : "\u2026"}</span>
-          <button class="textBtn" style="align-self:flex-start;height:30px;padding:0;font-size:12px" onClick=${() => setPicking(!picking)}>${picking ? "DONE" : "CHANGE ICON"}</button>
-        </div>
+    const tabs = [["stats", "STATS"], ["commanders", "COMMANDERS"], ["history", "GAMES"], ["friends", "FRIENDS"]];
+    const icon = p2 && p2.icon || a2.name.slice(0, 1).toUpperCase();
+    let body = fe`<div class="hint" style="padding:24px 4px">Loading…</div>`;
+    if (p2 && tab === "stats") {
+      const timed = p2.history.filter((h2) => h2.mins > 0);
+      const avg = timed.length ? Math.round(timed.reduce((n2, h2) => n2 + h2.mins, 0) / timed.length) : 0;
+      const rows = [{ key: p2.key, name: p2.name, icon: p2.icon, stats: p2.stats, me: true }].concat(p2.friends).sort((x2, y2) => (y2.stats.games > 0) - (x2.stats.games > 0) || pctOf(y2.stats) - pctOf(x2.stats) || y2.stats.games - x2.stats.games);
+      const best = p2.commanders.slice().sort((x2, y2) => (y2.wins || 0) - (x2.wins || 0) || (y2.games || 0) - (x2.games || 0))[0];
+      const streak = (() => {
+        let n2 = 0;
+        for (const h2 of p2.history) {
+          if (h2.won) n2++;
+          else break;
+        }
+        return n2;
+      })();
+      body = fe`
+      <div class="statRow">
+        <div><span class="sub">GAMES</span><b class="pete">${p2.stats.games}</b></div>
+        <div><span class="sub">WIN RATE</span><b class="pete">${p2.stats.games ? pctOf(p2.stats) + "%" : "\u2014"}</b></div>
+        <div><span class="sub">AVG GAME</span><b class="pete">${avg ? lengthOf(avg) : "\u2014"}</b></div>
       </div>
-      ${picking && fe`<div class="iconGrid">${ICONS.map((ic) => fe`<button class=${"iconPick" + (p2 && p2.icon === ic ? " on" : "")} aria-label=${"Icon " + ic} onClick=${async () => {
+      <span class="secHead">STANDINGS</span>
+      <div class="podiumRow">
+        ${rows[1] ? fe`<${Podium} r=${rows[1]} place=${2} me=${rows[1].me} />` : fe`<div class="podium ghost"></div>`}
+        <${Podium} r=${rows[0]} place=${1} me=${rows[0].me} />
+        ${rows[2] ? fe`<${Podium} r=${rows[2]} place=${3} me=${rows[2].me} />` : fe`<div class="podium ghost"></div>`}
+      </div>
+      ${rows.slice(3).map((r2, n2) => fe`<div class=${"standRow" + (r2.me ? " me" : "")}>
+        <span class="rank">${n2 + 4}</span><span class="avatar">${r2.icon || r2.name.slice(0, 1).toUpperCase()}</span>
+        <span class="who" style="flex:1 1 0;min-width:0">${r2.name.toUpperCase()}</span>
+        <span class="col" style="align-items:flex-end;gap:2px"><span class="pct">${r2.stats.games ? pctOf(r2.stats) + "%" : "\u2014"}</span><span class="sub">${r2.stats.games} GAMES · ${r2.stats.wins}–${r2.stats.games - r2.stats.wins}</span></span>
+      </div>`)}
+      ${rows.length < 2 && fe`<div class="hint" style="padding:4px 4px 0;text-align:center">Add friends in the Friends tab to see how you rank against them.</div>`}
+      ${best && fe`<span class="secHead">BEST COMMANDER</span>
+      <div class="bestCard" style=${best.art ? { backgroundImage: `linear-gradient(90deg, rgba(8,8,10,0.92) 30%, rgba(8,8,10,0.35)), url("${best.art}")` } : null}>
+        <span class="who">${best.name.toUpperCase()}</span><span class="sub">${best.games ? record(best) : "NOT PLAYED YET"}</span>
+      </div>`}
+      ${streak > 1 && fe`<div class="hint" style="padding:12px 4px 0;text-align:center">ON A ${streak}-GAME WIN STREAK</div>`}
+      <button class="textBtn" style="align-self:center;height:44px;margin-top:18px;opacity:0.8" onClick=${() => {
+        forgetAccount(k2);
+        go("players");
+      }}>SIGN OUT ON THIS DEVICE</button>`;
+    } else if (p2 && tab === "commanders") {
+      body = fe`${p2.commanders.length === 0 && fe`<div class="hint" style="padding:24px 4px">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
+      ${p2.commanders.map((c2) => fe`<div class="friendRow ruled">
+        <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="who">${c2.name.toUpperCase()}</span><span class="sub">${c2.games ? record(c2) : "NOT PLAYED YET"}</span></span>
+        <button class="textBtn" style="height:44px" onClick=${() => post("commander/remove", { name: c2.name })}>REMOVE</button>
+      </div>`)}`;
+    } else if (p2 && tab === "history") {
+      body = fe`${p2.history.length === 0 && fe`<div class="hint" style="padding:24px 4px">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
+      ${p2.history.map((h2) => fe`<div class="friendRow ruled">
+        <span class=${"result " + (h2.won ? "won" : "lost")}>${h2.won ? "WIN" : "LOSS"}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+          <span class="who">${(h2.commander || "NO COMMANDER").toUpperCase()}</span>
+          <span class="sub ell">${when(h2.at)} · ${h2.players} PLAYERS${h2.mins ? " \xB7 " + lengthOf(h2.mins) : ""}${h2.won ? "" : " \xB7 " + String(h2.winner || "").toUpperCase() + " WON"}</span>
+          ${h2.table && fe`<span class="sub ell" style="opacity:0.7">${h2.table.join(", ").toUpperCase()}</span>`}
+        </span>
+      </div>`)}`;
+    } else if (p2 && tab === "friends") {
+      body = fe`<div style="display:flex;gap:10px;padding:14px 0 8px">
+        <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e2) => setFriend(e2.target.value)} onKeyDown=${(e2) => {
+        if (e2.key === "Enter") addFriend(friend);
+      }} />
+        <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
+      </div>
+      ${p2.friends.length === 0 && fe`<div class="hint" style="padding:6px 4px 10px">Add a friend by their player name to see their record and what they play.</div>`}
+      ${p2.friends.map((f2) => fe`<${FriendRow} f=${f2} action="REMOVE" onAction=${() => post("friend/remove", { name: f2.name })} />`)}
+      ${p2.playedWith.length > 0 && fe`<span class="secHead">PLAYED WITH</span>`}
+      ${p2.playedWith.map((f2) => fe`<${FriendRow} f=${f2} action="ADD" onAction=${() => addFriend(f2.name)} />`)}`;
+    }
+    return fe`<div class="prof tbl"><div class="profIn">
+    <div class="profBar">
+      <button class="profBack" aria-label="Back to all players" onClick=${() => go("players")}><${Chevron} left /></button>
+      <button class="avatar" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${icon}</button>
+      <span class="profName">${a2.name.toUpperCase()}</span>
+      <button class="textBtn" style="height:44px;font-size:11px" onClick=${() => setPicking(!picking)}>${picking ? "DONE" : "ICON"}</button>
+    </div>
+    ${picking && fe`<div class="iconGrid">${ICONS.map((ic) => fe`<button class=${"iconPick" + (p2 && p2.icon === ic ? " on" : "")} aria-label=${"Icon " + ic} onClick=${async () => {
       if (await post("icon", { icon: ic })) setPicking(false);
     }}>${ic}</button>`)}</div>`}
-      <div class="tabRow">${tabs.map(([id, label]) => fe`<button class=${"tabBtn" + (tab === id ? " on" : "")} onClick=${() => {
+    <div class="tabRow">${tabs.map(([id, label]) => fe`<button class=${"tabBtn" + (tab === id ? " on" : "")} onClick=${() => {
       setTab(id);
       setErr("");
-    }}>${label}${id === "friends" && p2 && p2.friends.length ? " " + p2.friends.length : ""}</button>`)}</div>
-      ${!p2 && fe`<div class="hint" style="padding:14px 0">Loading…</div>`}
-      ${p2 && tab === "commanders" && fe`<div class="col" style="gap:0">
-        ${p2.commanders.length === 0 && fe`<div class="hint" style="padding:14px 0">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
-        ${p2.commanders.map((c2) => fe`<div class="friendRow ruled">
-          <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
-          <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c2.name.toUpperCase()}</span>
-            <span class="sub">${c2.games ? record(c2) : "NOT PLAYED YET"}</span></span>
-          <button class="textBtn" style="height:44px" onClick=${() => post("commander/remove", { name: c2.name })}>REMOVE</button>
-        </div>`)}
-      </div>`}
-      ${p2 && tab === "history" && fe`<div class="col" style="gap:0">
-        ${p2.history.length === 0 && fe`<div class="hint" style="padding:14px 0">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
-        ${p2.history.map((h2) => fe`<div class="friendRow ruled">
-          <span class=${"result " + (h2.won ? "won" : "lost")}>${h2.won ? "WIN" : "LOSS"}</span>
-          <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
-            <span class="lbl" style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${(h2.commander || "NO COMMANDER").toUpperCase()}</span>
-            <span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${when(h2.at)} · ${h2.players} PLAYERS${h2.won ? "" : " \xB7 " + String(h2.winner || "").toUpperCase() + " WON"}</span>
-            ${h2.table && fe`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.7">${h2.table.join(", ").toUpperCase()}</span>`}
-          </span>
-        </div>`)}
-      </div>`}
-      ${p2 && tab === "friends" && fe`<div class="col" style="gap:0">
-        <div style="display:flex;gap:10px;padding:8px 0">
-          <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e2) => setFriend(e2.target.value)} onKeyDown=${(e2) => {
-      if (e2.key === "Enter") addFriend(friend);
-    }} />
-          <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
-        </div>
-        ${p2.friends.length === 0 && fe`<div class="hint" style="padding:6px 0 10px">Add a friend by their player name to see their record and what they play.</div>`}
-        ${p2.friends.map((f2) => fe`<${FriendRow} f=${f2} action="REMOVE" onAction=${() => post("friend/remove", { name: f2.name })} />`)}
-        ${p2.playedWith.length > 0 && fe`<span class="sub" style="padding:14px 0 2px">PLAYED WITH · TAP ADD</span>`}
-        ${p2.playedWith.map((f2) => fe`<${FriendRow} f=${f2} action="ADD" onAction=${() => addFriend(f2.name)} />`)}
-      </div>`}
-      <div class="err">${err}</div>
-      <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => {
-      forgetAccount(k2);
-      go("players");
-    }}>SIGN OUT ON THIS DEVICE</button>
-      ${back}
-    </div></div>
-  </div>`;
+    }}>${label}</button>`)}</div>
+    <div class="profBody">${body}<div class="err" style="text-align:center">${err}</div></div>
+  </div></div>`;
   }
   function Host() {
     const [code, setCode] = G(() => MTG.makeCode());

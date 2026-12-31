@@ -145,6 +145,8 @@ function createAccounts(store = makeStore()) {
     const seats = (game && game.seats) || [];
     if (!Number.isInteger(winner) || winner < 0 || winner >= seats.length) return 0;
     const at = Date.now();
+    const began = Number(game.startedAt) || 0;
+    const mins = began > 0 && at > began ? Math.min(600, Math.max(1, Math.round((at - began) / 60000))) : 0;
     const table = seats.map((s, i) => str(s.name, 24) || 'Player ' + (i + 1));
     const accts = [...new Set(seats.map((s) => keyOf(s.acct)).filter(Boolean))];
     let n = 0;
@@ -162,7 +164,7 @@ function createAccounts(store = makeStore()) {
       const c = (seats[i].cmdrs || [])[0];
       const e = c ? touchCommander(doc, c) : null;
       if (e) { e.games = (e.games || 0) + 1; if (won) e.wins = (e.wins || 0) + 1; }
-      doc.history = [{ at, won, commander: e ? e.name : '', players: seats.length, winner: table[winner], life: Number(seats[i].life) || 0, table, with: accts.filter((k) => k !== key) }].concat(doc.history || []).slice(0, MAX_HISTORY);
+      doc.history = [{ at, won, commander: e ? e.name : '', players: seats.length, winner: table[winner], life: Number(seats[i].life) || 0, mins, table, with: accts.filter((k) => k !== key) }].concat(doc.history || []).slice(0, MAX_HISTORY);
       await save(doc);
       n++;
     }

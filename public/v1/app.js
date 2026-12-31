@@ -507,71 +507,105 @@ function FriendRow({ f, action, onAction }) {
     <button class="textBtn" style="height:44px" onClick=${onAction}>${action}</button>
   </div>`;
 }
-// One player's page: icon, record, commanders, game history and friends.
+const pctOf = (st) => (st && st.games ? Math.round((100 * st.wins) / st.games) : 0);
+const lengthOf = (m) => (m >= 60 ? Math.floor(m / 60) + 'H ' + String(m % 60).padStart(2, '0') + 'M' : m + 'M');
+function Podium({ r, place, me }) {
+  return html`<div class=${'podium p' + place + (me ? ' me' : '')}>
+    <span class="avatar">${r.icon || r.name.slice(0, 1).toUpperCase()}</span>
+    <span class="rank">${place}</span>
+    <span class="who">${r.name.toUpperCase()}</span>
+    <span class="pct">${r.stats.games ? pctOf(r.stats) + '%' : '—'}</span>
+    <span class="sub">${r.stats.games} GAME${r.stats.games === 1 ? '' : 'S'}</span>
+    <span class="wl"><b>${r.stats.wins}</b> – <i>${r.stats.games - r.stats.wins}</i></span>
+  </div>`;
+}
+// One player's page, laid out for a phone first: a top bar, tabs, then stats with a standings podium,
+// commanders, game history and friends.
 function Profile({ k }) {
   const st = useStore();
-  const [tab, setTab] = useState('commanders');
+  const [tab, setTab] = useState('stats');
   const [picking, setPicking] = useState(false);
   const [friend, setFriend] = useState('');
   const [err, setErr] = useState('');
   useEffect(() => { refreshProfile(k); }, [k]);
   const a = st.accounts.find((x) => x.key === k);
   const p = st.profiles[k];
-  const back = html`<button class="flatLink back" onClick=${() => go('players')}><${Chevron} left />ALL PLAYERS</button>`;
-  if (!a) return html`<div class="tbl screen"><div class="tblBlur" aria-hidden="true"></div><${Title} sub="PLAYER" /><div class="card mgrCard frame9"><div class="cardBody"><div class="hint" style="padding:14px 0">This player is not signed in on this device.</div>${back}</div></div></div>`;
+  if (!a) return html`<div class="prof tbl"><div class="profIn"><div class="profBar"><button class="profBack" aria-label="Back" onClick=${() => go('players')}><${Chevron} left /></button><span class="profName">PLAYER</span></div>
+    <div class="hint" style="padding:24px 4px">This player is not signed in on this device.</div></div></div>`;
   const post = async (path, body) => { const e = await accountPost(k, path, body); setErr(e); return !e; };
   const addFriend = async (name) => { if ((name || '').trim().length < 2) { setErr("TYPE A FRIEND'S PLAYER NAME"); return; } if (await post('friend', { name })) setFriend(''); };
-  const tabs = [['commanders', 'COMMANDERS'], ['history', 'HISTORY'], ['friends', 'FRIENDS']];
-  return html`<div class="tbl screen">
-    <div class="tblBlur" aria-hidden="true"></div>
-    <${Title} sub="PLAYER PROFILE" />
-    <div class="card mgrCard frame9"><div class="cardBody">
-      <div style="display:flex;align-items:center;gap:16px;padding:10px 0 4px">
-        <button class="avatar big" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${(p && p.icon) || a.name.slice(0, 1).toUpperCase()}</button>
-        <div class="col" style="flex:1 1 0;min-width:0;gap:4px">
-          <span class="lbl" style="font-size:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a.name.toUpperCase()}</span>
-          <span class="subGold">${p ? record(p.stats) : '…'}</span>
-          <button class="textBtn" style="align-self:flex-start;height:30px;padding:0;font-size:12px" onClick=${() => setPicking(!picking)}>${picking ? 'DONE' : 'CHANGE ICON'}</button>
-        </div>
+  const tabs = [['stats', 'STATS'], ['commanders', 'COMMANDERS'], ['history', 'GAMES'], ['friends', 'FRIENDS']];
+  const icon = (p && p.icon) || a.name.slice(0, 1).toUpperCase();
+  let body = html`<div class="hint" style="padding:24px 4px">Loading…</div>`;
+  if (p && tab === 'stats') {
+    const timed = p.history.filter((h) => h.mins > 0);
+    const avg = timed.length ? Math.round(timed.reduce((n, h) => n + h.mins, 0) / timed.length) : 0;
+    const rows = [{ key: p.key, name: p.name, icon: p.icon, stats: p.stats, me: true }].concat(p.friends)
+      .sort((x, y) => (y.stats.games > 0) - (x.stats.games > 0) || pctOf(y.stats) - pctOf(x.stats) || y.stats.games - x.stats.games);
+    const best = p.commanders.slice().sort((x, y) => (y.wins || 0) - (x.wins || 0) || (y.games || 0) - (x.games || 0))[0];
+    const streak = (() => { let n = 0; for (const h of p.history) { if (h.won) n++; else break; } return n; })();
+    body = html`
+      <div class="statRow">
+        <div><span class="sub">GAMES</span><b class="pete">${p.stats.games}</b></div>
+        <div><span class="sub">WIN RATE</span><b class="pete">${p.stats.games ? pctOf(p.stats) + '%' : '—'}</b></div>
+        <div><span class="sub">AVG GAME</span><b class="pete">${avg ? lengthOf(avg) : '—'}</b></div>
       </div>
-      ${picking && html`<div class="iconGrid">${ICONS.map((ic) => html`<button class=${'iconPick' + (p && p.icon === ic ? ' on' : '')} aria-label=${'Icon ' + ic} onClick=${async () => { if (await post('icon', { icon: ic })) setPicking(false); }}>${ic}</button>`)}</div>`}
-      <div class="tabRow">${tabs.map(([id, label]) => html`<button class=${'tabBtn' + (tab === id ? ' on' : '')} onClick=${() => { setTab(id); setErr(''); }}>${label}${id === 'friends' && p && p.friends.length ? ' ' + p.friends.length : ''}</button>`)}</div>
-      ${!p && html`<div class="hint" style="padding:14px 0">Loading…</div>`}
-      ${p && tab === 'commanders' && html`<div class="col" style="gap:0">
-        ${p.commanders.length === 0 && html`<div class="hint" style="padding:14px 0">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
-        ${p.commanders.map((c) => html`<div class="friendRow ruled">
-          <span class="art" style=${c.art ? { backgroundImage: `url("${c.art}")` } : null}>${c.art ? '' : 'ART'}</span>
-          <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c.name.toUpperCase()}</span>
-            <span class="sub">${c.games ? record(c) : 'NOT PLAYED YET'}</span></span>
-          <button class="textBtn" style="height:44px" onClick=${() => post('commander/remove', { name: c.name })}>REMOVE</button>
-        </div>`)}
+      <span class="secHead">STANDINGS</span>
+      <div class="podiumRow">
+        ${rows[1] ? html`<${Podium} r=${rows[1]} place=${2} me=${rows[1].me} />` : html`<div class="podium ghost"></div>`}
+        <${Podium} r=${rows[0]} place=${1} me=${rows[0].me} />
+        ${rows[2] ? html`<${Podium} r=${rows[2]} place=${3} me=${rows[2].me} />` : html`<div class="podium ghost"></div>`}
+      </div>
+      ${rows.slice(3).map((r, n) => html`<div class=${'standRow' + (r.me ? ' me' : '')}>
+        <span class="rank">${n + 4}</span><span class="avatar">${r.icon || r.name.slice(0, 1).toUpperCase()}</span>
+        <span class="who" style="flex:1 1 0;min-width:0">${r.name.toUpperCase()}</span>
+        <span class="col" style="align-items:flex-end;gap:2px"><span class="pct">${r.stats.games ? pctOf(r.stats) + '%' : '—'}</span><span class="sub">${r.stats.games} GAMES · ${r.stats.wins}–${r.stats.games - r.stats.wins}</span></span>
+      </div>`)}
+      ${rows.length < 2 && html`<div class="hint" style="padding:4px 4px 0;text-align:center">Add friends in the Friends tab to see how you rank against them.</div>`}
+      ${best && html`<span class="secHead">BEST COMMANDER</span>
+      <div class="bestCard" style=${best.art ? { backgroundImage: `linear-gradient(90deg, rgba(8,8,10,0.92) 30%, rgba(8,8,10,0.35)), url("${best.art}")` } : null}>
+        <span class="who">${best.name.toUpperCase()}</span><span class="sub">${best.games ? record(best) : 'NOT PLAYED YET'}</span>
       </div>`}
-      ${p && tab === 'history' && html`<div class="col" style="gap:0">
-        ${p.history.length === 0 && html`<div class="hint" style="padding:14px 0">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
-        ${p.history.map((h) => html`<div class="friendRow ruled">
-          <span class=${'result ' + (h.won ? 'won' : 'lost')}>${h.won ? 'WIN' : 'LOSS'}</span>
-          <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
-            <span class="lbl" style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${(h.commander || 'NO COMMANDER').toUpperCase()}</span>
-            <span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${when(h.at)} · ${h.players} PLAYERS${h.won ? '' : ' · ' + String(h.winner || '').toUpperCase() + ' WON'}</span>
-            ${h.table && html`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.7">${h.table.join(', ').toUpperCase()}</span>`}
-          </span>
-        </div>`)}
-      </div>`}
-      ${p && tab === 'friends' && html`<div class="col" style="gap:0">
-        <div style="display:flex;gap:10px;padding:8px 0">
-          <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e) => setFriend(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') addFriend(friend); }} />
-          <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
-        </div>
-        ${p.friends.length === 0 && html`<div class="hint" style="padding:6px 0 10px">Add a friend by their player name to see their record and what they play.</div>`}
-        ${p.friends.map((f) => html`<${FriendRow} f=${f} action="REMOVE" onAction=${() => post('friend/remove', { name: f.name })} />`)}
-        ${p.playedWith.length > 0 && html`<span class="sub" style="padding:14px 0 2px">PLAYED WITH · TAP ADD</span>`}
-        ${p.playedWith.map((f) => html`<${FriendRow} f=${f} action="ADD" onAction=${() => addFriend(f.name)} />`)}
-      </div>`}
-      <div class="err">${err}</div>
-      <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => { forgetAccount(k); go('players'); }}>SIGN OUT ON THIS DEVICE</button>
-      ${back}
-    </div></div>
-  </div>`;
+      ${streak > 1 && html`<div class="hint" style="padding:12px 4px 0;text-align:center">ON A ${streak}-GAME WIN STREAK</div>`}
+      <button class="textBtn" style="align-self:center;height:44px;margin-top:18px;opacity:0.8" onClick=${() => { forgetAccount(k); go('players'); }}>SIGN OUT ON THIS DEVICE</button>`;
+  } else if (p && tab === 'commanders') {
+    body = html`${p.commanders.length === 0 && html`<div class="hint" style="padding:24px 4px">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
+      ${p.commanders.map((c) => html`<div class="friendRow ruled">
+        <span class="art" style=${c.art ? { backgroundImage: `url("${c.art}")` } : null}>${c.art ? '' : 'ART'}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="who">${c.name.toUpperCase()}</span><span class="sub">${c.games ? record(c) : 'NOT PLAYED YET'}</span></span>
+        <button class="textBtn" style="height:44px" onClick=${() => post('commander/remove', { name: c.name })}>REMOVE</button>
+      </div>`)}`;
+  } else if (p && tab === 'history') {
+    body = html`${p.history.length === 0 && html`<div class="hint" style="padding:24px 4px">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
+      ${p.history.map((h) => html`<div class="friendRow ruled">
+        <span class=${'result ' + (h.won ? 'won' : 'lost')}>${h.won ? 'WIN' : 'LOSS'}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+          <span class="who">${(h.commander || 'NO COMMANDER').toUpperCase()}</span>
+          <span class="sub ell">${when(h.at)} · ${h.players} PLAYERS${h.mins ? ' · ' + lengthOf(h.mins) : ''}${h.won ? '' : ' · ' + String(h.winner || '').toUpperCase() + ' WON'}</span>
+          ${h.table && html`<span class="sub ell" style="opacity:0.7">${h.table.join(', ').toUpperCase()}</span>`}
+        </span>
+      </div>`)}`;
+  } else if (p && tab === 'friends') {
+    body = html`<div style="display:flex;gap:10px;padding:14px 0 8px">
+        <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e) => setFriend(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') addFriend(friend); }} />
+        <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
+      </div>
+      ${p.friends.length === 0 && html`<div class="hint" style="padding:6px 4px 10px">Add a friend by their player name to see their record and what they play.</div>`}
+      ${p.friends.map((f) => html`<${FriendRow} f=${f} action="REMOVE" onAction=${() => post('friend/remove', { name: f.name })} />`)}
+      ${p.playedWith.length > 0 && html`<span class="secHead">PLAYED WITH</span>`}
+      ${p.playedWith.map((f) => html`<${FriendRow} f=${f} action="ADD" onAction=${() => addFriend(f.name)} />`)}`;
+  }
+  return html`<div class="prof tbl"><div class="profIn">
+    <div class="profBar">
+      <button class="profBack" aria-label="Back to all players" onClick=${() => go('players')}><${Chevron} left /></button>
+      <button class="avatar" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${icon}</button>
+      <span class="profName">${a.name.toUpperCase()}</span>
+      <button class="textBtn" style="height:44px;font-size:11px" onClick=${() => setPicking(!picking)}>${picking ? 'DONE' : 'ICON'}</button>
+    </div>
+    ${picking && html`<div class="iconGrid">${ICONS.map((ic) => html`<button class=${'iconPick' + (p && p.icon === ic ? ' on' : '')} aria-label=${'Icon ' + ic} onClick=${async () => { if (await post('icon', { icon: ic })) setPicking(false); }}>${ic}</button>`)}</div>`}
+    <div class="tabRow">${tabs.map(([id, label]) => html`<button class=${'tabBtn' + (tab === id ? ' on' : '')} onClick=${() => { setTab(id); setErr(''); }}>${label}</button>`)}</div>
+    <div class="profBody">${body}<div class="err" style="text-align:center">${err}</div></div>
+  </div></div>`;
 }
 
 // ---------- HOST ----------

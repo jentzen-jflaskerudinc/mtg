@@ -305,3 +305,33 @@ button.nameBand:focus { outline: none; }
 .lifeNum { will-change: transform; }
 .lifeZone { -webkit-tap-highlight-color: transparent; }
 .lifeZone:active, .five:active, .taxBtn:active { transform: scale(0.94); opacity: 0.75; }
+/* player profile, phone first */
+.prof { position: fixed; top: 0; right: 0; bottom: 0; left: 0; overflow-x: hidden; overflow-y: auto; -webkit-overflow-scrolling: touch; background-size: cover; }
+.profIn { position: relative; width: min(560px, 100%); min-height: 100%; margin: 0 auto; box-sizing: border-box; padding: calc(8px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; background: rgba(8,8,10,0.72); }
+.profBar { display: flex; align-items: center; gap: 12px; min-height: 60px; }
+.profBack { width: 44px; height: 44px; padding: 0; border: none; background: transparent; color: var(--bright); display: flex; align-items: center; justify-content: center; }
+.profName { flex: 1 1 0; min-width: 0; color: var(--gold); font-size: 18px; font-weight: 700; letter-spacing: 0.14em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prof .tabRow { padding-top: 4px; }
+.prof .tabBtn { font-size: 12px; letter-spacing: 0.12em; }
+.profBody { display: flex; flex-direction: column; }
+.statRow { display: flex; padding: 18px 0 16px; border-bottom: var(--rule); }
+.statRow > div { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 0 10px; border-left: var(--rule); }
+.statRow > div:first-child { border-left: none; padding-left: 4px; }
+.statRow b { font-size: 28px; line-height: 1; color: var(--white); font-weight: 400; white-space: nowrap; }
+.statRow .sub { white-space: nowrap; }
+.secHead { display: block; padding: 20px 4px 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.22em; color: var(--muted); }
+.who { color: var(--bright); font-size: 14px; font-weight: 700; letter-spacing: 0.1em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.sub.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pct { font-family: 'Peteroy', Georgia, serif; font-size: 26px; line-height: 1; color: var(--gold); }
+.rank { font-size: 13px; font-weight: 700; color: var(--muted); letter-spacing: 0.1em; }
+.podiumRow { display: flex; align-items: flex-end; justify-content: center; gap: 6px; padding: 6px 0 10px; }
+.podium { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; text-align: center; }
+.podium .avatar { width: 66px; height: 66px; font-size: 34px; border-color: var(--edge); }
+.podium.p1 .avatar { width: 92px; height: 92px; font-size: 48px; border: 2px solid var(--gold); box-shadow: 0 0 22px rgba(201,162,39,0.35); }
+.podium.p1 .pct { font-size: 34px; }
+.podium.me .who, .standRow.me .who { color: var(--gold); }
+.podium .wl { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: var(--muted); }
+.podium .wl b { color: #9CCB7A; } .podium .wl i { font-style: normal; color: #D8735F; }
+.standRow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-top: 8px; border-radius: 10px; background: rgba(255,255,255,0.04); }
+.standRow .avatar { width: 40px; height: 40px; font-size: 20px; }
+.bestCard { display: flex; flex-direction: column; justify-content: center; gap: 6px; min-height: 84px; padding: 12px 16px; box-sizing: border-box; border-radius: 10px; border: 1px solid var(--edge); background-color: rgba(255,255,255,0.04); background-size: cover; background-position: center 25%; }

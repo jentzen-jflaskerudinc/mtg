@@ -236,6 +236,7 @@ function client() {
   // ---- profiles: icon, history, friends ----
   const iconSet = await post('icon', { icon: '🐉' }, acctIn.token);
   check('a player can choose an icon', iconSet.status === 200 && iconSet.player.icon === '🐉');
+  check('game history records how long the game ran', acctMe.player.history[0].mins >= 1);
   check('game history lists who was at the table', acctMe.player.history[0].won === true && acctMe.player.history[0].table.length === 3);
   check('people you played with are suggested as friends', acctMe.player.playedWith.length === 1 && acctMe.player.playedWith[0].name === acctN2);
   const fr = await post('friend', { name: acctN2 }, acctIn.token);
