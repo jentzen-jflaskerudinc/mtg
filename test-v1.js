@@ -232,6 +232,11 @@ function client() {
   const acctMe2 = await (await fetch(API + 'me', { headers: { Authorization: 'Bearer ' + acct2.token } })).json();
   check('the loser gets the game without a win', acctMe2.player.stats.games === 1 && acctMe2.player.stats.wins === 0);
 
+  // ---- rules questions ----
+  const askOn = await (await fetch(API + 'ask')).json();
+  const asked = await post('ask', { question: 'x' });
+  check('an empty question is refused, or questions are off without a key', askOn.on ? asked.status === 400 : asked.status === 503);
+
   console.log(`\n${pass}/${pass + fail} passed`);
   process.exit(fail ? 1 : 0);
 })();

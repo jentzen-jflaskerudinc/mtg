@@ -32,6 +32,7 @@ const S = {
   cmdrPick: -1,        // seat picking a commander from the quick search
   accounts: store.get('accounts', []), // players signed in on this device: [{ key, name, token }]
   profiles: {},        // their saved commanders and records, by account key
+  ask: false,          // the rules-question panel is open
   savedGame: 0,        // startedAt of the game already saved to player records
   tvId: '',            // on the TV page: this TV's own code
   cast: false,         // on the TV page: the game on screen was sent here by a tablet
@@ -295,7 +296,7 @@ function useViewport() {
   const [v, setV] = useState(read);
   useEffect(() => {
     // while someone is typing, the on-screen keyboard must not reshape the table
-    const typing = () => S.nameEdit >= 0 || S.cmdrPick >= 0 || /^(INPUT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) || '');
+    const typing = () => S.nameEdit >= 0 || S.cmdrPick >= 0 || S.ask || /^(INPUT|TEXTAREA)$/.test((document.activeElement && document.activeElement.tagName) || '');
     const f = () => { if (!typing()) setV(read()); };
     const later = () => setTimeout(f, 350);
     addEventListener('focusout', later);
@@ -856,7 +857,8 @@ function Table() {
     ${drag && (() => { const q = slots[slotOf(drag.from)]; return html`<div class="dropSlot" style=${`left:${q.x}px;top:${q.y}px;width:${q.w}px;height:${q.h}px`}></div>`; })()}
     ${TURNS && n > 1 && html`<${EndTurn} g=${g} x=${W / 2} y=${H / 2} enabled=${true} />`}
     ${TURNS && n === 1 && timerOn && html`<${SoloClock} g=${g} />`}
-    ${!PREVIEW && !TURNS && !drag && html`<${TvButton} x=${slots.spot.x} y=${slots.spot.y} onPair=${() => { setMenuTab('host'); setMenu(0); }} />`}
+    ${!PREVIEW && !TURNS && !drag && html`<${TvButton} x=${slots.spot.x - 42} y=${slots.spot.y} onPair=${() => { setMenuTab('host'); setMenu(0); }} />`}
+    ${!PREVIEW && !TURNS && !drag && html`<${AskButton} x=${slots.spot.x + 42} y=${slots.spot.y} />`}
     ${PREVIEW && html`<${PreviewBar} />`}
   </div>`;
   }} />
@@ -899,7 +901,7 @@ function useSeatDrag(g, plan, dims) {
   const handlers = n < 2 ? {} : {
     onPointerDown: (e) => {
       if (e.button || press.current) return;
-      if (e.target && e.target.closest && e.target.closest('.tvBtn')) return;
+      if (e.target && e.target.closest && e.target.closest('.tvBtn')) return; // also the ask button
       const at = toTable(e.clientX, e.clientY);
       const i = seatAt(at);
       if (i < 0) return;
@@ -1276,6 +1278,78 @@ function TvPair() {
   </div>`;
 }
 // the TV button in the middle of the table: one tap sends the game to the paired TV; unpaired, it opens pairing
+// ---------- rules questions ----------
+const SpeechRec = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+function say(text) {
+  try {
+    if (!window.speechSynthesis) return;
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.02;
+    speechSynthesis.speak(u);
+  } catch {}
+}
+function AskButton({ x, y }) {
+  return html`<button class="tvBtn askBtn" aria-label="Ask a rules question" style=${`left:${x}px;top:${y}px`} onClick=${() => set({ ask: true })}>
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
+  </button>`;
+}
+// Hold the big button and ask out loud; the answer is shown and read aloud. Typing works everywhere.
+function AskPanel() {
+  const st = useStore();
+  const [q, setQ] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const rec = useRef(null);
+  const heard = useRef('');
+  useEffect(() => { if (!st.ask) { try { if (rec.current) rec.current.abort(); } catch {} try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch {} setListening(false); } }, [st.ask]);
+  if (!st.ask) return null;
+  const send = async (text) => {
+    const question = (text || '').trim();
+    if (question.length < 3) { setErr('ASK A QUESTION FIRST'); return; }
+    setBusy(true); setErr(''); setAnswer('');
+    const g = S.game;
+    const commanders = g ? g.seats.flatMap((s) => (s.cmdrs || []).map((c) => c.name)).filter(Boolean) : [];
+    const r = await api('ask', { question, commanders });
+    setBusy(false);
+    if (r.answer) { setAnswer(r.answer); say(r.answer); } else setErr(String(r.error || 'NO ANSWER').toUpperCase());
+  };
+  const start = (e) => {
+    e.preventDefault();
+    if (!SpeechRec || busy || listening) return;
+    try { if (window.speechSynthesis) speechSynthesis.cancel(); } catch {}
+    heard.current = '';
+    setQ(''); setErr(''); setAnswer('');
+    const r = new SpeechRec();
+    r.lang = 'en-US'; r.interimResults = true; r.continuous = true;
+    r.onresult = (ev) => { let t = ''; for (let k = 0; k < ev.results.length; k++) t += ev.results[k][0].transcript; heard.current = t; setQ(t); };
+    r.onerror = (ev) => { setListening(false); if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') setErr('ALLOW THE MICROPHONE, OR TYPE THE QUESTION'); };
+    r.onend = () => { setListening(false); rec.current = null; if (heard.current.trim().length >= 3) send(heard.current); };
+    rec.current = r;
+    try { r.start(); setListening(true); } catch { setListening(false); }
+  };
+  const stop = () => { try { if (rec.current) rec.current.stop(); } catch {} };
+  return html`<div class="nameEdit open" onPointerDown=${(e) => { if (e.target === e.currentTarget) set({ ask: false }); }}>
+    <div class="nameEditBar askBar">
+      <span class="lbl" style="flex:1 1 0">ASK THE JUDGE</span>
+      <button class="textBtn" style="height:40px" onClick=${() => set({ ask: false })}>CLOSE</button>
+      ${SpeechRec && html`<button class=${'goldBtn goldTex askHold' + (listening ? ' on' : '')} disabled=${busy}
+        onPointerDown=${start} onPointerUp=${stop} onPointerCancel=${stop} onPointerLeave=${stop} onContextMenu=${(e) => e.preventDefault()}>${listening ? 'LISTENING… LET GO TO ASK' : 'HOLD TO ASK'}</button>`}
+      <div style="display:flex;gap:10px;width:100%">
+        <input class="boxIn" type="text" maxlength="500" autocomplete="off" aria-label="Question" placeholder=${SpeechRec ? 'or type a rules question' : 'Type a rules question'} value=${q}
+          onInput=${(e) => setQ(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') send(q); }} />
+        <button class="smallBtn" disabled=${busy} onClick=${() => send(q)}>ASK</button>
+      </div>
+      ${busy && html`<span class="sub" style="width:100%">THINKING…</span>`}
+      ${answer && html`<div class="askAnswer">${answer}</div>`}
+      ${answer && html`<span class="hint" style="width:100%">An AI judge can be wrong, especially about exact card text. For anything that decides the game, check the card's rulings.</span>`}
+      <span class="err" style="width:100%">${err}</span>
+    </div>
+  </div>`;
+}
+
 function TvButton({ x, y, onPair }) {
   const st = useStore();
   const [busy, setBusy] = useState(false);
@@ -1602,7 +1676,7 @@ function App() {
   else if (r.name === 'join') view = html`<${Join} initial=${r.arg} />`;
   else if (st.game && (st.role === 'local' || st.role === 'host')) view = html`<${Table} />`;
   else view = html`<${Setup} />`;
-  return html`${view}<${NameEditor} /><${CmdrPicker} /><div id="toast" class=${st.toast ? 'show' : ''} role="status">${st.toast}</div>`;
+  return html`${view}<${NameEditor} /><${CmdrPicker} /><${AskPanel} /><div id="toast" class=${st.toast ? 'show' : ''} role="status">${st.toast}</div>`;
 }
 // a saved game reopens on the table
 if (S.game && (S.role === 'local' || S.role === 'host') && S.route.name === 'setup' && !location.hash) S.route = { name: 'game', arg: '' };

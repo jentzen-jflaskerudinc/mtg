@@ -419,6 +419,8 @@
     // players signed in on this device: [{ key, name, token }]
     profiles: {},
     // their saved commanders and records, by account key
+    ask: false,
+    // the rules-question panel is open
     savedGame: 0,
     // startedAt of the game already saved to player records
     tvId: "",
@@ -731,7 +733,7 @@
     const read = () => ({ w: window.visualViewport && window.visualViewport.width || innerWidth, h: window.visualViewport && window.visualViewport.height || innerHeight });
     const [v2, setV] = G(read);
     J(() => {
-      const typing = () => S2.nameEdit >= 0 || S2.cmdrPick >= 0 || /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName || "");
+      const typing = () => S2.nameEdit >= 0 || S2.cmdrPick >= 0 || S2.ask || /^(INPUT|TEXTAREA)$/.test(document.activeElement && document.activeElement.tagName || "");
       const f2 = () => {
         if (!typing()) setV(read());
       };
@@ -1398,10 +1400,11 @@
       })()}
     ${TURNS && n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
     ${TURNS && n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
-    ${!PREVIEW && !TURNS && !drag && fe`<${TvButton} x=${slots.spot.x} y=${slots.spot.y} onPair=${() => {
+    ${!PREVIEW && !TURNS && !drag && fe`<${TvButton} x=${slots.spot.x - 42} y=${slots.spot.y} onPair=${() => {
         setMenuTab("host");
         setMenu(0);
       }} />`}
+    ${!PREVIEW && !TURNS && !drag && fe`<${AskButton} x=${slots.spot.x + 42} y=${slots.spot.y} />`}
     ${PREVIEW && fe`<${PreviewBar} />`}
   </div>`;
     }} />
@@ -1912,6 +1915,129 @@
       <span class="err">${msg}</span>`}
   </div>`;
   }
+  var SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+  function say(text) {
+    try {
+      if (!window.speechSynthesis) return;
+      speechSynthesis.cancel();
+      const u2 = new SpeechSynthesisUtterance(text);
+      u2.rate = 1.02;
+      speechSynthesis.speak(u2);
+    } catch (e2) {
+    }
+  }
+  function AskButton({ x: x2, y: y2 }) {
+    return fe`<button class="tvBtn askBtn" aria-label="Ask a rules question" style=${`left:${x2}px;top:${y2}px`} onClick=${() => set({ ask: true })}>
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0M12 18v3"></path></svg>
+  </button>`;
+  }
+  function AskPanel() {
+    const st = useStore();
+    const [q2, setQ] = G("");
+    const [answer, setAnswer] = G("");
+    const [err, setErr] = G("");
+    const [busy, setBusy] = G(false);
+    const [listening, setListening] = G(false);
+    const rec = Q(null);
+    const heard = Q("");
+    J(() => {
+      if (!st.ask) {
+        try {
+          if (rec.current) rec.current.abort();
+        } catch (e2) {
+        }
+        try {
+          if (window.speechSynthesis) speechSynthesis.cancel();
+        } catch (e2) {
+        }
+        setListening(false);
+      }
+    }, [st.ask]);
+    if (!st.ask) return null;
+    const send = async (text) => {
+      const question = (text || "").trim();
+      if (question.length < 3) {
+        setErr("ASK A QUESTION FIRST");
+        return;
+      }
+      setBusy(true);
+      setErr("");
+      setAnswer("");
+      const g2 = S2.game;
+      const commanders = g2 ? g2.seats.flatMap((s2) => (s2.cmdrs || []).map((c2) => c2.name)).filter(Boolean) : [];
+      const r2 = await api("ask", { question, commanders });
+      setBusy(false);
+      if (r2.answer) {
+        setAnswer(r2.answer);
+        say(r2.answer);
+      } else setErr(String(r2.error || "NO ANSWER").toUpperCase());
+    };
+    const start = (e2) => {
+      e2.preventDefault();
+      if (!SpeechRec || busy || listening) return;
+      try {
+        if (window.speechSynthesis) speechSynthesis.cancel();
+      } catch (e3) {
+      }
+      heard.current = "";
+      setQ("");
+      setErr("");
+      setAnswer("");
+      const r2 = new SpeechRec();
+      r2.lang = "en-US";
+      r2.interimResults = true;
+      r2.continuous = true;
+      r2.onresult = (ev) => {
+        let t2 = "";
+        for (let k2 = 0; k2 < ev.results.length; k2++) t2 += ev.results[k2][0].transcript;
+        heard.current = t2;
+        setQ(t2);
+      };
+      r2.onerror = (ev) => {
+        setListening(false);
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") setErr("ALLOW THE MICROPHONE, OR TYPE THE QUESTION");
+      };
+      r2.onend = () => {
+        setListening(false);
+        rec.current = null;
+        if (heard.current.trim().length >= 3) send(heard.current);
+      };
+      rec.current = r2;
+      try {
+        r2.start();
+        setListening(true);
+      } catch (e3) {
+        setListening(false);
+      }
+    };
+    const stop = () => {
+      try {
+        if (rec.current) rec.current.stop();
+      } catch (e2) {
+      }
+    };
+    return fe`<div class="nameEdit open" onPointerDown=${(e2) => {
+      if (e2.target === e2.currentTarget) set({ ask: false });
+    }}>
+    <div class="nameEditBar askBar">
+      <span class="lbl" style="flex:1 1 0">ASK THE JUDGE</span>
+      <button class="textBtn" style="height:40px" onClick=${() => set({ ask: false })}>CLOSE</button>
+      ${SpeechRec && fe`<button class=${"goldBtn goldTex askHold" + (listening ? " on" : "")} disabled=${busy}
+        onPointerDown=${start} onPointerUp=${stop} onPointerCancel=${stop} onPointerLeave=${stop} onContextMenu=${(e2) => e2.preventDefault()}>${listening ? "LISTENING\u2026 LET GO TO ASK" : "HOLD TO ASK"}</button>`}
+      <div style="display:flex;gap:10px;width:100%">
+        <input class="boxIn" type="text" maxlength="500" autocomplete="off" aria-label="Question" placeholder=${SpeechRec ? "or type a rules question" : "Type a rules question"} value=${q2}
+          onInput=${(e2) => setQ(e2.target.value)} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") send(q2);
+    }} />
+        <button class="smallBtn" disabled=${busy} onClick=${() => send(q2)}>ASK</button>
+      </div>
+      ${busy && fe`<span class="sub" style="width:100%">THINKING…</span>`}
+      ${answer && fe`<div class="askAnswer">${answer}</div>`}
+      ${answer && fe`<span class="hint" style="width:100%">An AI judge can be wrong, especially about exact card text. For anything that decides the game, check the card's rulings.</span>`}
+      <span class="err" style="width:100%">${err}</span>
+    </div>
+  </div>`;
+  }
   function TvButton({ x: x2, y: y2, onPair }) {
     const st = useStore();
     const [busy, setBusy] = G(false);
@@ -2325,7 +2451,7 @@
     else if (r2.name === "join") view = fe`<${Join} initial=${r2.arg} />`;
     else if (st.game && (st.role === "local" || st.role === "host")) view = fe`<${Table} />`;
     else view = fe`<${Setup} />`;
-    return fe`${view}<${NameEditor} /><${CmdrPicker} /><div id="toast" class=${st.toast ? "show" : ""} role="status">${st.toast}</div>`;
+    return fe`${view}<${NameEditor} /><${CmdrPicker} /><${AskPanel} /><div id="toast" class=${st.toast ? "show" : ""} role="status">${st.toast}</div>`;
   }
   if (S2.game && (S2.role === "local" || S2.role === "host") && S2.route.name === "setup" && !location.hash) S2.route = { name: "game", arg: "" };
   M(fe`<${App} />`, document.getElementById("app"));

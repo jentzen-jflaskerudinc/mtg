@@ -14,6 +14,7 @@ const crypto = require('crypto');
 const { WebSocketServer, WebSocket } = require('ws');
 const { attachV1 } = require('./v1-server');
 const { createAccounts } = require('./v1-accounts');
+const { createAsk } = require('./v1-ask');
 
 const MASTER_PIN = process.env.MASTER_PIN || '1234';
 const STARTING_LIFE = 40;
@@ -21,6 +22,7 @@ const MAX_PLAYERS = 6;
 const DEFAULT_TIMER_SECONDS = 300;
 
 const app = express();
+app.set('trust proxy', 1); // Render sits behind one proxy; needed for per-device limits
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/tv', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tv.html')));
 app.get('/tablet', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tablet.html')));
@@ -28,6 +30,7 @@ app.get('/tv2', (_, res) => res.sendFile(path.join(__dirname, 'public', 'tv2.htm
 app.get('/v1/tv', (_, res) => res.sendFile(path.join(__dirname, 'public', 'v1', 'tv.html')));
 app.get('/healthz', (_, res) => res.send('ok'));
 const accounts = createAccounts();
+app.use('/v1/api', createAsk().router);
 app.use('/v1/api', accounts.router);
 
 // Lists sound files in public/sounds grouped by category prefix.
