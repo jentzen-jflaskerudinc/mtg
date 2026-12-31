@@ -212,6 +212,7 @@ function client() {
   check('a commander is remembered', acctKept.status === 200 && acctKept.player.commanders[0].name.startsWith('Atraxa'));
   check('saving a commander needs a sign-in', (await post('commander', { cmdr: { name: 'X' } })).status === 401);
   const acct2 = await post('register', { name: acctN2, pin: '7733' });
+  const acctN2Token = () => acct2.token;
   const recC = await client();
   let recG = MTG.newGame({ players: 3 }, { mode: 'local' });
   recG = MTG.apply(recG, { type: 'name', seat: 0, name: acctN, acct: acctN.toLowerCase() });
@@ -231,6 +232,19 @@ function client() {
   check('the winner gets the win, on the commander too', acctMe.player.stats.games === 1 && acctMe.player.stats.wins === 1 && acctMe.player.commanders[0].wins === 1);
   const acctMe2 = await (await fetch(API + 'me', { headers: { Authorization: 'Bearer ' + acct2.token } })).json();
   check('the loser gets the game without a win', acctMe2.player.stats.games === 1 && acctMe2.player.stats.wins === 0);
+
+  // ---- profiles: icon, history, friends ----
+  const iconSet = await post('icon', { icon: '🐉' }, acctIn.token);
+  check('a player can choose an icon', iconSet.status === 200 && iconSet.player.icon === '🐉');
+  check('game history lists who was at the table', acctMe.player.history[0].won === true && acctMe.player.history[0].table.length === 3);
+  check('people you played with are suggested as friends', acctMe.player.playedWith.length === 1 && acctMe.player.playedWith[0].name === acctN2);
+  const fr = await post('friend', { name: acctN2 }, acctIn.token);
+  check('a friend can be added by name', fr.status === 200 && fr.player.friends.length === 1 && fr.player.friends[0].mutual === false && fr.player.playedWith.length === 0);
+  check('an unknown friend name is refused', (await post('friend', { name: 'nobody ' + acctN }, acctIn.token)).status === 404);
+  const frBack = await post('friend', { name: acctN }, acctN2Token());
+  check('friends who add each other are marked mutual', frBack.player.friends[0].mutual === true && frBack.player.friends[0].icon === '🐉');
+  const unfr = await post('friend/remove', { name: acctN2 }, acctIn.token);
+  check('a friend can be removed', unfr.player.friends.length === 0);
 
   // ---- rules questions ----
   const askOn = await (await fetch(API + 'ask')).json();

@@ -68,7 +68,7 @@
 
   function blankSeat(life, color) {
     return {
-      name: '', acct: '', color: color || '', life, cmd: {}, ctr: {}, shown: {}, custom: [], customStatus: [], flags: {},
+      name: '', acct: '', icon: '', color: color || '', life, cmd: {}, ctr: {}, shown: {}, custom: [], customStatus: [], flags: {},
       tax: 0, cmdrs: [], out: false, owner: null, connected: false,
     };
   }
@@ -238,6 +238,7 @@
         if (!needSeat()) return null;
         S.name = str(a.name, 24);
         S.acct = str(a.acct, 24).toLowerCase(); // the signed-in player this seat belongs to; typing a plain name clears it
+        S.icon = S.acct ? str(a.icon, 16) : '';
         break;
       case 'addCmdr': {
         if (!needSeat() || S.cmdrs.length >= 2) return null;
@@ -334,7 +335,7 @@
       }
       case 'reset':
         next.seats = next.seats.map((s) => ({
-          ...blankSeat(next.settings.life, s.color), name: s.name, acct: s.acct || '', cmdrs: s.cmdrs, owner: s.owner, connected: s.connected,
+          ...blankSeat(next.settings.life, s.color), name: s.name, acct: s.acct || '', icon: s.icon || '', cmdrs: s.cmdrs, owner: s.owner, connected: s.connected,
           custom: s.custom, customStatus: s.customStatus,
         }));
         next.monarch = -1;
@@ -380,6 +381,7 @@
         ...b,
         name: str(x.name, 24),
         acct: str(x.acct, 24).toLowerCase(),
+        icon: str(x.icon, 16),
         color: colorKey(x.color),
         life: int(x.life, 0, 999),
         cmd: nums(x.cmd, 99),

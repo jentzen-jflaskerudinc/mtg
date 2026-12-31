@@ -287,3 +287,17 @@ html { background: var(--ink) url(../tablet-assets/table-bg.jpg) center / cover 
 .nameBand.compact { height: 58px; padding-top: 6px; font-size: 20px; }
 .nameBand.tv { height: 80px; font-size: 32px; color: var(--white); }
 button.nameBand:focus { outline: none; }
+/* player profiles */
+.avatar { flex: none; width: 48px; height: 48px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: rgba(201,162,39,0.14); border: 1px solid var(--gold-deep); color: var(--gold); font-family: inherit; font-size: 24px; font-weight: 700; line-height: 1; padding: 0; }
+.avatar.big { width: 84px; height: 84px; font-size: 44px; }
+.iconGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 8px; padding: 6px 0 10px; }
+.iconPick { height: 56px; padding: 0; border: 1px solid var(--edge); border-radius: 10px; background: rgba(8,8,10,0.6); font-size: 28px; line-height: 1; }
+.iconPick.on { border-color: var(--gold); background: rgba(201,162,39,0.2); }
+.tabRow { display: flex; gap: 6px; padding: 8px 0 2px; border-bottom: var(--rule); }
+.tabBtn { flex: 1 1 0; height: 48px; padding: 0 4px; border: none; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 700; letter-spacing: 0.16em; }
+.tabBtn.on { color: var(--gold); border-bottom-color: var(--gold); }
+.friendRow { display: flex; align-items: center; gap: 12px; padding: 10px 0; min-height: 60px; }
+.friendRow .art { flex: none; }
+.result { flex: none; width: 58px; text-align: center; font-size: 12px; font-weight: 700; letter-spacing: 0.14em; padding: 6px 0; border-radius: 6px; }
+.result.won { color: #1a1305; background: var(--gold); }
+.result.lost { color: var(--muted); border: 1px solid var(--edge); }

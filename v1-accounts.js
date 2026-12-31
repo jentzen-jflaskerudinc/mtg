@@ -13,6 +13,7 @@ const express = require('express');
 
 const MAX_COMMANDERS = 40;
 const MAX_HISTORY = 50;
+const MAX_FRIENDS = 60;
 const LOCK_AFTER = 5;               // wrong PINs before a name is locked
 const LOCK_MS = 10 * 60 * 1000;
 
@@ -64,9 +65,11 @@ function pub(doc) {
   return {
     name: doc.name,
     key: keyOf(doc.name),
+    icon: doc.icon || '',
+    since: doc.created || 0,
     stats: doc.stats || { games: 0, wins: 0 },
     commanders: (doc.commanders || []).map((c) => ({ name: c.name, art: c.art || '', image: c.image || '', games: c.games || 0, wins: c.wins || 0 })),
-    history: (doc.history || []).slice(0, 20),
+    history: (doc.history || []).slice(0, 30),
   };
 }
 
@@ -85,6 +88,28 @@ function createAccounts(store = makeStore()) {
     const live = f && f.until > Date.now() ? f : { n: 0, until: 0 };
     fails.set(key, { n: live.n + 1, until: Date.now() + LOCK_MS });
     if (fails.size > 5000) fails.clear();
+  }
+
+  // what anyone may see of another player: name, icon, record and their most played commander
+  function card(doc, mine) {
+    const top = (doc.commanders || []).slice().sort((a, b) => (b.games || 0) - (a.games || 0))[0];
+    return {
+      key: keyOf(doc.name), name: doc.name, icon: doc.icon || '', stats: doc.stats || { games: 0, wins: 0 },
+      top: top ? { name: top.name, art: top.art || '', games: top.games || 0, wins: top.wins || 0 } : null,
+      mutual: !!mine && (doc.friends || []).includes(mine),
+    };
+  }
+  // the signed-in player's own view: their record plus their friends and the people they have played with
+  async function view(doc) {
+    const me = keyOf(doc.name);
+    const out = pub(doc);
+    out.friends = [];
+    for (const k of (doc.friends || []).slice(0, MAX_FRIENDS)) { const f = await load(k); if (f) out.friends.push(card(f, me)); }
+    const seen = new Map();
+    for (const h of doc.history || []) for (const k of h.with || []) if (k !== me && !(doc.friends || []).includes(k)) seen.set(k, (seen.get(k) || 0) + 1);
+    out.playedWith = [];
+    for (const [k, n] of [...seen.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8)) { const f = await load(k); if (f) out.playedWith.push({ ...card(f, me), games: n }); }
+    return out;
   }
 
   async function session(key) {
@@ -121,6 +146,7 @@ function createAccounts(store = makeStore()) {
     if (!Number.isInteger(winner) || winner < 0 || winner >= seats.length) return 0;
     const at = Date.now();
     const table = seats.map((s, i) => str(s.name, 24) || 'Player ' + (i + 1));
+    const accts = [...new Set(seats.map((s) => keyOf(s.acct)).filter(Boolean))];
     let n = 0;
     const done = new Set();
     for (let i = 0; i < seats.length; i++) {
@@ -136,7 +162,7 @@ function createAccounts(store = makeStore()) {
       const c = (seats[i].cmdrs || [])[0];
       const e = c ? touchCommander(doc, c) : null;
       if (e) { e.games = (e.games || 0) + 1; if (won) e.wins = (e.wins || 0) + 1; }
-      doc.history = [{ at, won, commander: e ? e.name : '', players: seats.length, winner: table[winner], life: Number(seats[i].life) || 0 }].concat(doc.history || []).slice(0, MAX_HISTORY);
+      doc.history = [{ at, won, commander: e ? e.name : '', players: seats.length, winner: table[winner], life: Number(seats[i].life) || 0, table, with: accts.filter((k) => k !== key) }].concat(doc.history || []).slice(0, MAX_HISTORY);
       await save(doc);
       n++;
     }
@@ -162,7 +188,7 @@ function createAccounts(store = makeStore()) {
     const salt = crypto.randomBytes(16).toString('hex');
     const doc = { name: c.name, salt, pin: pinHash(c.pin, salt), created: Date.now(), stats: { games: 0, wins: 0 }, commanders: [], history: [] };
     await save(doc);
-    res.json({ token: await session(c.key), player: pub(doc) });
+    res.json({ token: await session(c.key), player: await view(doc) });
   }));
 
   router.post('/login', wrap(async (req, res) => {
@@ -172,13 +198,13 @@ function createAccounts(store = makeStore()) {
     const doc = await load(c.key);
     if (!doc || !sameHex(doc.pin, pinHash(c.pin, doc.salt))) { miss(c.key); return res.status(401).json({ error: 'Wrong name or PIN' }); }
     fails.delete(c.key);
-    res.json({ token: await session(c.key), player: pub(doc) });
+    res.json({ token: await session(c.key), player: await view(doc) });
   }));
 
   router.get('/me', wrap(async (req, res) => {
     const a = await auth(req);
     if (!a) return res.status(401).json({ error: 'Sign in again' });
-    res.json({ player: pub(a.doc) });
+    res.json({ player: await view(a.doc) });
   }));
 
   router.post('/commander', wrap(async (req, res) => {
@@ -186,7 +212,7 @@ function createAccounts(store = makeStore()) {
     if (!a) return res.status(401).json({ error: 'Sign in again' });
     if (!touchCommander(a.doc, req.body && req.body.cmdr)) return res.status(400).json({ error: 'No commander name' });
     await save(a.doc);
-    res.json({ player: pub(a.doc) });
+    res.json({ player: await view(a.doc) });
   }));
 
   router.post('/commander/remove', wrap(async (req, res) => {
@@ -195,7 +221,36 @@ function createAccounts(store = makeStore()) {
     const name = str(req.body && req.body.name, 100).toLowerCase();
     a.doc.commanders = (a.doc.commanders || []).filter((x) => x.name.toLowerCase() !== name);
     await save(a.doc);
-    res.json({ player: pub(a.doc) });
+    res.json({ player: await view(a.doc) });
+  }));
+
+  router.post('/icon', wrap(async (req, res) => {
+    const a = await auth(req);
+    if (!a) return res.status(401).json({ error: 'Sign in again' });
+    a.doc.icon = str(req.body && req.body.icon, 16).replace(/[<>&"']/g, '');
+    await save(a.doc);
+    res.json({ player: await view(a.doc) });
+  }));
+
+  router.post('/friend', wrap(async (req, res) => {
+    const a = await auth(req);
+    if (!a) return res.status(401).json({ error: 'Sign in again' });
+    const key = keyOf(req.body && req.body.name), me = keyOf(a.doc.name);
+    if (!key || key === me) return res.status(400).json({ error: "Type a friend's player name" });
+    if (!(await load(key))) return res.status(404).json({ error: 'No player has that name' });
+    a.doc.friends = (a.doc.friends || []).filter((k) => k !== key).concat([key]);
+    if (a.doc.friends.length > MAX_FRIENDS) return res.status(400).json({ error: 'That is the most friends an account can have' });
+    await save(a.doc);
+    res.json({ player: await view(a.doc) });
+  }));
+
+  router.post('/friend/remove', wrap(async (req, res) => {
+    const a = await auth(req);
+    if (!a) return res.status(401).json({ error: 'Sign in again' });
+    const key = keyOf(req.body && req.body.name);
+    a.doc.friends = (a.doc.friends || []).filter((k) => k !== key);
+    await save(a.doc);
+    res.json({ player: await view(a.doc) });
   }));
 
   router.post('/logout', wrap(async (req, res) => {

@@ -160,7 +160,7 @@ function forgetAccount(key) {
 function seatAs(i, key) {
   const a = acctOf(key);
   if (!a) return;
-  dispatch({ type: 'name', seat: i, name: a.name, acct: key });
+  dispatch({ type: 'name', seat: i, name: a.name, acct: key, icon: (S.profiles[key] && S.profiles[key].icon) || '' });
   refreshProfile(key);
 }
 // remember a commander on the account of whoever sits in that seat
@@ -170,6 +170,15 @@ function saveCommander(i, c) {
   if (!a || !c || !c.name) return;
   api('commander', { cmdr: { name: c.name, art: c.art || '', image: c.image || '' } }, a.token).then((r) => { if (r.player) set({ profiles: { ...S.profiles, [a.key]: r.player } }); });
 }
+// a signed-in change to the player's own account (icon, friends); returns '' or a message to show
+async function accountPost(key, path, body) {
+  const a = acctOf(key);
+  if (!a) return 'SIGN IN AGAIN';
+  const r = await api(path, body, a.token);
+  if (r.player) { set({ profiles: { ...S.profiles, [key]: r.player } }); return ''; }
+  return String(r.error || 'COULD NOT SAVE').toUpperCase();
+}
+const ICONS = ['🐉', '⚔️', '🛡️', '💀', '🔥', '🌲', '💧', '☀️', '🌙', '⭐', '👑', '🧙', '🧝', '🧛', '🧟', '👹', '😈', '👻', '🦄', '🐺', '🦅', '🐍', '🕷️', '🦇', '🐻', '🦁', '🐙', '🦖', '🍄', '⚡', '❄️', '🌋', '💎', '🗡️', '🏹', '🔮', '📜', '🎲', '🃏', '🏆'];
 if (!PREVIEW) S.accounts.forEach((a) => refreshProfile(a.key));
 
 // ---------- paired TV ----------
@@ -422,12 +431,9 @@ function Players() {
     <${Title} sub="PLAYERS & STATS" />
     <div class="card mgrCard frame9"><div class="cardBody">
       ${st.accounts.length === 0 && html`<div class="hint" style="padding:8px 0 14px">No players on this device yet. Create an account below; it remembers the player's commanders and keeps their record.</div>`}
-      ${st.accounts.map((a) => { const p = st.profiles[a.key]; return html`<div class="col ruled" style="gap:6px;padding:14px 0">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><span class="lbl">${a.name.toUpperCase()}</span>
-          <span class="subGold">${p ? `${p.stats.games} GAME${p.stats.games === 1 ? '' : 'S'} · ${p.stats.wins} WIN${p.stats.wins === 1 ? '' : 'S'}${pct(p)}` : '…'}</span></div>
-        ${p && p.commanders.slice(0, 6).map((c) => html`<div class="sub" style="display:flex;justify-content:space-between;gap:12px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c.name.toUpperCase()}</span><span style="white-space:nowrap">${c.games} PLAYED · ${c.wins} WON</span></div>`)}
-        <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => forgetAccount(a.key)}>SIGN OUT ON THIS DEVICE</button>
-      </div>`; })}
+      ${st.accounts.map((a) => { const p = st.profiles[a.key]; return html`<button class="flatLink ruled" onClick=${() => go('player/' + encodeURIComponent(a.key))}>
+        <span class="avatar">${(p && p.icon) || a.name.slice(0, 1).toUpperCase()}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;text-align:left">${a.name.toUpperCase()}<span>${p ? `${p.stats.games} GAME${p.stats.games === 1 ? '' : 'S'} · ${p.stats.wins} WIN${p.stats.wins === 1 ? '' : 'S'}${pct(p)}` : 'TAP TO OPEN'}</span></span><${Chevron} /></button>`; })}
       <div class="col" style="gap:12px;padding:16px 0 8px">
         <span class="lbl">ADD A PLAYER</span>
         <input class="boxIn" style="flex:none" type="text" maxlength="24" autocomplete="off" aria-label="Player name" placeholder="Player name" value=${name} onInput=${(e) => setName(e.target.value)} />
@@ -439,6 +445,86 @@ function Players() {
         <div class="err">${err}</div>
       </div>
       <button class="flatLink back" onClick=${() => go('setup')}><${Chevron} left />BACK TO SETUP</button>
+    </div></div>
+  </div>`;
+}
+
+const when = (t) => { try { return new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase(); } catch { return ''; } };
+const record = (st) => `${st.games} GAME${st.games === 1 ? '' : 'S'} · ${st.wins} WIN${st.wins === 1 ? '' : 'S'}` + (st.games ? ' · ' + Math.round((100 * st.wins) / st.games) + '%' : '');
+function FriendRow({ f, action, onAction }) {
+  return html`<div class="friendRow ruled">
+    <span class="avatar">${f.icon || f.name.slice(0, 1).toUpperCase()}</span>
+    <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+      <span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f.name.toUpperCase()}${f.mutual ? html` <span class="subGold">· FRIENDS</span>` : ''}</span>
+      <span class="sub">${record(f.stats)}${f.games ? ` · ${f.games} WITH YOU` : ''}</span>
+      ${f.top && html`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">PLAYS ${f.top.name.toUpperCase()}</span>`}
+    </span>
+    <button class="textBtn" style="height:44px" onClick=${onAction}>${action}</button>
+  </div>`;
+}
+// One player's page: icon, record, commanders, game history and friends.
+function Profile({ k }) {
+  const st = useStore();
+  const [tab, setTab] = useState('commanders');
+  const [picking, setPicking] = useState(false);
+  const [friend, setFriend] = useState('');
+  const [err, setErr] = useState('');
+  useEffect(() => { refreshProfile(k); }, [k]);
+  const a = st.accounts.find((x) => x.key === k);
+  const p = st.profiles[k];
+  const back = html`<button class="flatLink back" onClick=${() => go('players')}><${Chevron} left />ALL PLAYERS</button>`;
+  if (!a) return html`<div class="tbl screen"><div class="tblBlur" aria-hidden="true"></div><${Title} sub="PLAYER" /><div class="card mgrCard frame9"><div class="cardBody"><div class="hint" style="padding:14px 0">This player is not signed in on this device.</div>${back}</div></div></div>`;
+  const post = async (path, body) => { const e = await accountPost(k, path, body); setErr(e); return !e; };
+  const addFriend = async (name) => { if ((name || '').trim().length < 2) { setErr("TYPE A FRIEND'S PLAYER NAME"); return; } if (await post('friend', { name })) setFriend(''); };
+  const tabs = [['commanders', 'COMMANDERS'], ['history', 'HISTORY'], ['friends', 'FRIENDS']];
+  return html`<div class="tbl screen">
+    <div class="tblBlur" aria-hidden="true"></div>
+    <${Title} sub="PLAYER PROFILE" />
+    <div class="card mgrCard frame9"><div class="cardBody">
+      <div style="display:flex;align-items:center;gap:16px;padding:10px 0 4px">
+        <button class="avatar big" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${(p && p.icon) || a.name.slice(0, 1).toUpperCase()}</button>
+        <div class="col" style="flex:1 1 0;min-width:0;gap:4px">
+          <span class="lbl" style="font-size:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a.name.toUpperCase()}</span>
+          <span class="subGold">${p ? record(p.stats) : '…'}</span>
+          <button class="textBtn" style="align-self:flex-start;height:30px;padding:0;font-size:12px" onClick=${() => setPicking(!picking)}>${picking ? 'DONE' : 'CHANGE ICON'}</button>
+        </div>
+      </div>
+      ${picking && html`<div class="iconGrid">${ICONS.map((ic) => html`<button class=${'iconPick' + (p && p.icon === ic ? ' on' : '')} aria-label=${'Icon ' + ic} onClick=${async () => { if (await post('icon', { icon: ic })) setPicking(false); }}>${ic}</button>`)}</div>`}
+      <div class="tabRow">${tabs.map(([id, label]) => html`<button class=${'tabBtn' + (tab === id ? ' on' : '')} onClick=${() => { setTab(id); setErr(''); }}>${label}${id === 'friends' && p && p.friends.length ? ' ' + p.friends.length : ''}</button>`)}</div>
+      ${!p && html`<div class="hint" style="padding:14px 0">Loading…</div>`}
+      ${p && tab === 'commanders' && html`<div class="col" style="gap:0">
+        ${p.commanders.length === 0 && html`<div class="hint" style="padding:14px 0">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
+        ${p.commanders.map((c) => html`<div class="friendRow ruled">
+          <span class="art" style=${c.art ? { backgroundImage: `url("${c.art}")` } : null}>${c.art ? '' : 'ART'}</span>
+          <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c.name.toUpperCase()}</span>
+            <span class="sub">${c.games ? record(c) : 'NOT PLAYED YET'}</span></span>
+          <button class="textBtn" style="height:44px" onClick=${() => post('commander/remove', { name: c.name })}>REMOVE</button>
+        </div>`)}
+      </div>`}
+      ${p && tab === 'history' && html`<div class="col" style="gap:0">
+        ${p.history.length === 0 && html`<div class="hint" style="padding:14px 0">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
+        ${p.history.map((h) => html`<div class="friendRow ruled">
+          <span class=${'result ' + (h.won ? 'won' : 'lost')}>${h.won ? 'WIN' : 'LOSS'}</span>
+          <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+            <span class="lbl" style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${(h.commander || 'NO COMMANDER').toUpperCase()}</span>
+            <span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${when(h.at)} · ${h.players} PLAYERS${h.won ? '' : ' · ' + String(h.winner || '').toUpperCase() + ' WON'}</span>
+            ${h.table && html`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.7">${h.table.join(', ').toUpperCase()}</span>`}
+          </span>
+        </div>`)}
+      </div>`}
+      ${p && tab === 'friends' && html`<div class="col" style="gap:0">
+        <div style="display:flex;gap:10px;padding:8px 0">
+          <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e) => setFriend(e.target.value)} onKeyDown=${(e) => { if (e.key === 'Enter') addFriend(friend); }} />
+          <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
+        </div>
+        ${p.friends.length === 0 && html`<div class="hint" style="padding:6px 0 10px">Add a friend by their player name to see their record and what they play.</div>`}
+        ${p.friends.map((f) => html`<${FriendRow} f=${f} action="REMOVE" onAction=${() => post('friend/remove', { name: f.name })} />`)}
+        ${p.playedWith.length > 0 && html`<span class="sub" style="padding:14px 0 2px">PLAYED WITH · TAP ADD</span>`}
+        ${p.playedWith.map((f) => html`<${FriendRow} f=${f} action="ADD" onAction=${() => addFriend(f.name)} />`)}
+      </div>`}
+      <div class="err">${err}</div>
+      <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => { forgetAccount(k); go('players'); }}>SIGN OUT ON THIS DEVICE</button>
+      ${back}
     </div></div>
   </div>`;
 }
@@ -685,7 +771,7 @@ function NameEditor() {
       <button class="goldBtn goldTex nameEditDone" tabindex=${tab} onClick=${() => closeName(true)}>DONE</button>
       ${!PREVIEW && html`<div class="acctRow">
         ${st.accounts.length > 0 && html`<span class="sub" style="width:100%">SAVED PLAYERS · TAP TO SIT</span>`}
-        ${st.accounts.map((a) => html`<button class="acctChip" tabindex=${tab} onClick=${() => pick(a.key)}>${a.name.toUpperCase()}</button>`)}
+        ${st.accounts.map((a) => html`<button class="acctChip" tabindex=${tab} onClick=${() => pick(a.key)}>${st.profiles[a.key] && st.profiles[a.key].icon ? st.profiles[a.key].icon + ' ' : ''}${a.name.toUpperCase()}</button>`)}
         <button class="acctChip new" tabindex=${tab} onClick=${() => { setForm(!form); setErr(''); }}>${form ? 'CANCEL' : '+ SIGN IN / NEW PLAYER'}</button>
       </div>`}
       ${form && html`<div class="acctForm">
@@ -765,8 +851,8 @@ function Seat({ g, i, q, onMenu, canEdit, showActive, mark }) {
       ${tint && !art && html`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && html`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g, i) && html`<div class="outVeil" aria-hidden="true">${s.out ? 'CONCEDED' : 'DEFEATED'}</div>`}
-      ${!canEdit ? html`<div class=${'nameBand' + (compact ? ' compact' : '')}><span>${MTG.seatLabel(g, i).toUpperCase()}</span></div>`
-        : html`<button class=${'nameBand' + (compact ? ' compact' : '')} aria-label="Edit player name" onClick=${() => openName(i)}><span>${s.name ? s.name.toUpperCase() : html`<i>PLAYER NAME</i>`}</span></button>`}
+      ${!canEdit ? html`<div class=${'nameBand' + (compact ? ' compact' : '')}><span>${s.icon ? s.icon + ' ' : ''}${MTG.seatLabel(g, i).toUpperCase()}</span></div>`
+        : html`<button class=${'nameBand' + (compact ? ' compact' : '')} aria-label="Edit player name" onClick=${() => openName(i)}><span>${s.icon ? s.icon + ' ' : ''}${s.name ? s.name.toUpperCase() : html`<i>PLAYER NAME</i>`}</span></button>`}
       <div style=${`position:absolute;top:${compact ? 62 : 84}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x) => html`<div class="detLine"><b>${x.label}</b><span> ${x.text}</span></div>`)}
         ${canEdit && cmdr && !s.cmdrs.length && !det.length && html`<button class="addCmdr" style="pointer-events:auto" onClick=${() => set({ cmdrPick: i })}>+ COMMANDER</button>`}
@@ -1534,7 +1620,7 @@ function TvSeat({ g, i, q }) {
     <div class="seatShade" aria-hidden="true"></div>
     ${tint && !art && html`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
-    <div class="nameBand tv"><span>${MTG.seatLabel(g, i).toUpperCase()}</span></div>
+    <div class="nameBand tv"><span>${s.icon ? s.icon + ' ' : ''}${MTG.seatLabel(g, i).toUpperCase()}</span></div>
     <div style=${`position:absolute;top:84px;${narrowTop ? 'left:44px;right:44px' : 'left:60px;width:520px'};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
       <div class="cmdName" style="max-width:100%">${s.cmdrs.map((c) => c.name).join(' · ')}</div>
     </div>
@@ -1673,6 +1759,7 @@ function App() {
   else if (r.name === 'watch') view = html`<${Watch} />`;
   else if (r.name === 'host') view = html`<${Host} />`;
   else if (r.name === 'players') view = html`<${Players} />`;
+  else if (r.name === 'player') view = html`<${Profile} k=${decodeURIComponent(r.arg)} />`;
   else if (r.name === 'join') view = html`<${Join} initial=${r.arg} />`;
   else if (st.game && (st.role === 'local' || st.role === 'host')) view = html`<${Table} />`;
   else view = html`<${Setup} />`;

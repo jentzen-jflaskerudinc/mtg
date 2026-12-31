@@ -79,6 +79,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
     return {
       name: "",
       acct: "",
+      icon: "",
       color: color || "",
       life,
       cmd: {},
@@ -262,6 +263,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         if (!needSeat()) return null;
         S.name = str(a.name, 24);
         S.acct = str(a.acct, 24).toLowerCase();
+        S.icon = S.acct ? str(a.icon, 16) : "";
         break;
       case "addCmdr": {
         if (!needSeat() || S.cmdrs.length >= 2) return null;
@@ -370,6 +372,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
         next.seats = next.seats.map((s) => __spreadProps(__spreadValues({}, blankSeat(next.settings.life, s.color)), {
           name: s.name,
           acct: s.acct || "",
+          icon: s.icon || "",
           cmdrs: s.cmdrs,
           owner: s.owner,
           connected: s.connected,
@@ -418,6 +421,7 @@ var __spreadProps = (a, b) => __defProps(a, __getOwnPropDescs(b));
       return __spreadProps(__spreadValues({}, b), {
         name: str(x.name, 24),
         acct: str(x.acct, 24).toLowerCase(),
+        icon: str(x.icon, 16),
         color: colorKey(x.color),
         life: int(x.life, 0, 999),
         cmd: nums(x.cmd, 99),

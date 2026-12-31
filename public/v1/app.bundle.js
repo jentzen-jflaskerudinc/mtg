@@ -594,7 +594,7 @@
   function seatAs(i2, key) {
     const a2 = acctOf(key);
     if (!a2) return;
-    dispatch({ type: "name", seat: i2, name: a2.name, acct: key });
+    dispatch({ type: "name", seat: i2, name: a2.name, acct: key, icon: S2.profiles[key] && S2.profiles[key].icon || "" });
     refreshProfile(key);
   }
   function saveCommander(i2, c2) {
@@ -605,6 +605,17 @@
       if (r2.player) set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [a2.key]: r2.player }) });
     });
   }
+  async function accountPost(key, path, body) {
+    const a2 = acctOf(key);
+    if (!a2) return "SIGN IN AGAIN";
+    const r2 = await api(path, body, a2.token);
+    if (r2.player) {
+      set({ profiles: __spreadProps(__spreadValues({}, S2.profiles), { [key]: r2.player }) });
+      return "";
+    }
+    return String(r2.error || "COULD NOT SAVE").toUpperCase();
+  }
+  var ICONS = ["\u{1F409}", "\u2694\uFE0F", "\u{1F6E1}\uFE0F", "\u{1F480}", "\u{1F525}", "\u{1F332}", "\u{1F4A7}", "\u2600\uFE0F", "\u{1F319}", "\u2B50", "\u{1F451}", "\u{1F9D9}", "\u{1F9DD}", "\u{1F9DB}", "\u{1F9DF}", "\u{1F479}", "\u{1F608}", "\u{1F47B}", "\u{1F984}", "\u{1F43A}", "\u{1F985}", "\u{1F40D}", "\u{1F577}\uFE0F", "\u{1F987}", "\u{1F43B}", "\u{1F981}", "\u{1F419}", "\u{1F996}", "\u{1F344}", "\u26A1", "\u2744\uFE0F", "\u{1F30B}", "\u{1F48E}", "\u{1F5E1}\uFE0F", "\u{1F3F9}", "\u{1F52E}", "\u{1F4DC}", "\u{1F3B2}", "\u{1F0CF}", "\u{1F3C6}"];
   if (!PREVIEW) S2.accounts.forEach((a2) => refreshProfile(a2.key));
   var wantsTv = () => IS_TV || S2.route.name === "tv";
   function tvRegister() {
@@ -898,12 +909,9 @@
       ${st.accounts.length === 0 && fe`<div class="hint" style="padding:8px 0 14px">No players on this device yet. Create an account below; it remembers the player's commanders and keeps their record.</div>`}
       ${st.accounts.map((a2) => {
       const p2 = st.profiles[a2.key];
-      return fe`<div class="col ruled" style="gap:6px;padding:14px 0">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px"><span class="lbl">${a2.name.toUpperCase()}</span>
-          <span class="subGold">${p2 ? `${p2.stats.games} GAME${p2.stats.games === 1 ? "" : "S"} \xB7 ${p2.stats.wins} WIN${p2.stats.wins === 1 ? "" : "S"}${pct(p2)}` : "\u2026"}</span></div>
-        ${p2 && p2.commanders.slice(0, 6).map((c2) => fe`<div class="sub" style="display:flex;justify-content:space-between;gap:12px"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c2.name.toUpperCase()}</span><span style="white-space:nowrap">${c2.games} PLAYED · ${c2.wins} WON</span></div>`)}
-        <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => forgetAccount(a2.key)}>SIGN OUT ON THIS DEVICE</button>
-      </div>`;
+      return fe`<button class="flatLink ruled" onClick=${() => go("player/" + encodeURIComponent(a2.key))}>
+        <span class="avatar">${p2 && p2.icon || a2.name.slice(0, 1).toUpperCase()}</span>
+        <span class="col" style="flex:1 1 0;min-width:0;text-align:left">${a2.name.toUpperCase()}<span>${p2 ? `${p2.stats.games} GAME${p2.stats.games === 1 ? "" : "S"} \xB7 ${p2.stats.wins} WIN${p2.stats.wins === 1 ? "" : "S"}${pct(p2)}` : "TAP TO OPEN"}</span></span><${Chevron} /></button>`;
     })}
       <div class="col" style="gap:12px;padding:16px 0 8px">
         <span class="lbl">ADD A PLAYER</span>
@@ -916,6 +924,112 @@
         <div class="err">${err}</div>
       </div>
       <button class="flatLink back" onClick=${() => go("setup")}><${Chevron} left />BACK TO SETUP</button>
+    </div></div>
+  </div>`;
+  }
+  var when = (t2) => {
+    try {
+      return new Date(t2).toLocaleDateString(void 0, { month: "short", day: "numeric", year: "numeric" }).toUpperCase();
+    } catch (e2) {
+      return "";
+    }
+  };
+  var record = (st) => `${st.games} GAME${st.games === 1 ? "" : "S"} \xB7 ${st.wins} WIN${st.wins === 1 ? "" : "S"}` + (st.games ? " \xB7 " + Math.round(100 * st.wins / st.games) + "%" : "");
+  function FriendRow({ f: f2, action, onAction }) {
+    return fe`<div class="friendRow ruled">
+    <span class="avatar">${f2.icon || f2.name.slice(0, 1).toUpperCase()}</span>
+    <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+      <span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${f2.name.toUpperCase()}${f2.mutual ? fe` <span class="subGold">· FRIENDS</span>` : ""}</span>
+      <span class="sub">${record(f2.stats)}${f2.games ? ` \xB7 ${f2.games} WITH YOU` : ""}</span>
+      ${f2.top && fe`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">PLAYS ${f2.top.name.toUpperCase()}</span>`}
+    </span>
+    <button class="textBtn" style="height:44px" onClick=${onAction}>${action}</button>
+  </div>`;
+  }
+  function Profile({ k: k2 }) {
+    const st = useStore();
+    const [tab, setTab] = G("commanders");
+    const [picking, setPicking] = G(false);
+    const [friend, setFriend] = G("");
+    const [err, setErr] = G("");
+    J(() => {
+      refreshProfile(k2);
+    }, [k2]);
+    const a2 = st.accounts.find((x2) => x2.key === k2);
+    const p2 = st.profiles[k2];
+    const back = fe`<button class="flatLink back" onClick=${() => go("players")}><${Chevron} left />ALL PLAYERS</button>`;
+    if (!a2) return fe`<div class="tbl screen"><div class="tblBlur" aria-hidden="true"></div><${Title} sub="PLAYER" /><div class="card mgrCard frame9"><div class="cardBody"><div class="hint" style="padding:14px 0">This player is not signed in on this device.</div>${back}</div></div></div>`;
+    const post = async (path, body) => {
+      const e2 = await accountPost(k2, path, body);
+      setErr(e2);
+      return !e2;
+    };
+    const addFriend = async (name) => {
+      if ((name || "").trim().length < 2) {
+        setErr("TYPE A FRIEND'S PLAYER NAME");
+        return;
+      }
+      if (await post("friend", { name })) setFriend("");
+    };
+    const tabs = [["commanders", "COMMANDERS"], ["history", "HISTORY"], ["friends", "FRIENDS"]];
+    return fe`<div class="tbl screen">
+    <div class="tblBlur" aria-hidden="true"></div>
+    <${Title} sub="PLAYER PROFILE" />
+    <div class="card mgrCard frame9"><div class="cardBody">
+      <div style="display:flex;align-items:center;gap:16px;padding:10px 0 4px">
+        <button class="avatar big" aria-label="Change icon" onClick=${() => setPicking(!picking)}>${p2 && p2.icon || a2.name.slice(0, 1).toUpperCase()}</button>
+        <div class="col" style="flex:1 1 0;min-width:0;gap:4px">
+          <span class="lbl" style="font-size:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${a2.name.toUpperCase()}</span>
+          <span class="subGold">${p2 ? record(p2.stats) : "\u2026"}</span>
+          <button class="textBtn" style="align-self:flex-start;height:30px;padding:0;font-size:12px" onClick=${() => setPicking(!picking)}>${picking ? "DONE" : "CHANGE ICON"}</button>
+        </div>
+      </div>
+      ${picking && fe`<div class="iconGrid">${ICONS.map((ic) => fe`<button class=${"iconPick" + (p2 && p2.icon === ic ? " on" : "")} aria-label=${"Icon " + ic} onClick=${async () => {
+      if (await post("icon", { icon: ic })) setPicking(false);
+    }}>${ic}</button>`)}</div>`}
+      <div class="tabRow">${tabs.map(([id, label]) => fe`<button class=${"tabBtn" + (tab === id ? " on" : "")} onClick=${() => {
+      setTab(id);
+      setErr("");
+    }}>${label}${id === "friends" && p2 && p2.friends.length ? " " + p2.friends.length : ""}</button>`)}</div>
+      ${!p2 && fe`<div class="hint" style="padding:14px 0">Loading…</div>`}
+      ${p2 && tab === "commanders" && fe`<div class="col" style="gap:0">
+        ${p2.commanders.length === 0 && fe`<div class="hint" style="padding:14px 0">No commanders yet. Pick one on a seat while signed in and it is saved here.</div>`}
+        ${p2.commanders.map((c2) => fe`<div class="friendRow ruled">
+          <span class="art" style=${c2.art ? { backgroundImage: `url("${c2.art}")` } : null}>${c2.art ? "" : "ART"}</span>
+          <span class="col" style="flex:1 1 0;min-width:0;gap:2px"><span class="lbl" style="font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c2.name.toUpperCase()}</span>
+            <span class="sub">${c2.games ? record(c2) : "NOT PLAYED YET"}</span></span>
+          <button class="textBtn" style="height:44px" onClick=${() => post("commander/remove", { name: c2.name })}>REMOVE</button>
+        </div>`)}
+      </div>`}
+      ${p2 && tab === "history" && fe`<div class="col" style="gap:0">
+        ${p2.history.length === 0 && fe`<div class="hint" style="padding:14px 0">No games saved yet. When one player is left standing, tap SAVE GAME on the table.</div>`}
+        ${p2.history.map((h2) => fe`<div class="friendRow ruled">
+          <span class=${"result " + (h2.won ? "won" : "lost")}>${h2.won ? "WIN" : "LOSS"}</span>
+          <span class="col" style="flex:1 1 0;min-width:0;gap:2px">
+            <span class="lbl" style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${(h2.commander || "NO COMMANDER").toUpperCase()}</span>
+            <span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${when(h2.at)} · ${h2.players} PLAYERS${h2.won ? "" : " \xB7 " + String(h2.winner || "").toUpperCase() + " WON"}</span>
+            ${h2.table && fe`<span class="sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0.7">${h2.table.join(", ").toUpperCase()}</span>`}
+          </span>
+        </div>`)}
+      </div>`}
+      ${p2 && tab === "friends" && fe`<div class="col" style="gap:0">
+        <div style="display:flex;gap:10px;padding:8px 0">
+          <input class="boxIn" type="text" maxlength="24" autocomplete="off" aria-label="Friend's player name" placeholder="Friend's player name" value=${friend} onInput=${(e2) => setFriend(e2.target.value)} onKeyDown=${(e2) => {
+      if (e2.key === "Enter") addFriend(friend);
+    }} />
+          <button class="smallBtn" onClick=${() => addFriend(friend)}>ADD</button>
+        </div>
+        ${p2.friends.length === 0 && fe`<div class="hint" style="padding:6px 0 10px">Add a friend by their player name to see their record and what they play.</div>`}
+        ${p2.friends.map((f2) => fe`<${FriendRow} f=${f2} action="REMOVE" onAction=${() => post("friend/remove", { name: f2.name })} />`)}
+        ${p2.playedWith.length > 0 && fe`<span class="sub" style="padding:14px 0 2px">PLAYED WITH · TAP ADD</span>`}
+        ${p2.playedWith.map((f2) => fe`<${FriendRow} f=${f2} action="ADD" onAction=${() => addFriend(f2.name)} />`)}
+      </div>`}
+      <div class="err">${err}</div>
+      <button class="textBtn" style="align-self:flex-start;height:40px;padding:0" onClick=${() => {
+      forgetAccount(k2);
+      go("players");
+    }}>SIGN OUT ON THIS DEVICE</button>
+      ${back}
     </div></div>
   </div>`;
   }
@@ -1215,7 +1329,7 @@
       <button class="goldBtn goldTex nameEditDone" tabindex=${tab} onClick=${() => closeName(true)}>DONE</button>
       ${!PREVIEW && fe`<div class="acctRow">
         ${st.accounts.length > 0 && fe`<span class="sub" style="width:100%">SAVED PLAYERS · TAP TO SIT</span>`}
-        ${st.accounts.map((a2) => fe`<button class="acctChip" tabindex=${tab} onClick=${() => pick(a2.key)}>${a2.name.toUpperCase()}</button>`)}
+        ${st.accounts.map((a2) => fe`<button class="acctChip" tabindex=${tab} onClick=${() => pick(a2.key)}>${st.profiles[a2.key] && st.profiles[a2.key].icon ? st.profiles[a2.key].icon + " " : ""}${a2.name.toUpperCase()}</button>`)}
         <button class="acctChip new" tabindex=${tab} onClick=${() => {
       setForm(!form);
       setErr("");
@@ -1309,7 +1423,7 @@
       ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && fe`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g2, i2) && fe`<div class="outVeil" aria-hidden="true">${s2.out ? "CONCEDED" : "DEFEATED"}</div>`}
-      ${!canEdit ? fe`<div class=${"nameBand" + (compact ? " compact" : "")}><span>${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>` : fe`<button class=${"nameBand" + (compact ? " compact" : "")} aria-label="Edit player name" onClick=${() => openName(i2)}><span>${s2.name ? s2.name.toUpperCase() : fe`<i>PLAYER NAME</i>`}</span></button>`}
+      ${!canEdit ? fe`<div class=${"nameBand" + (compact ? " compact" : "")}><span>${s2.icon ? s2.icon + " " : ""}${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>` : fe`<button class=${"nameBand" + (compact ? " compact" : "")} aria-label="Edit player name" onClick=${() => openName(i2)}><span>${s2.icon ? s2.icon + " " : ""}${s2.name ? s2.name.toUpperCase() : fe`<i>PLAYER NAME</i>`}</span></button>`}
       <div style=${`position:absolute;top:${compact ? 62 : 84}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x2) => fe`<div class="detLine"><b>${x2.label}</b><span> ${x2.text}</span></div>`)}
         ${canEdit && cmdr && !s2.cmdrs.length && !det.length && fe`<button class="addCmdr" style="pointer-events:auto" onClick=${() => set({ cmdrPick: i2 })}>+ COMMANDER</button>`}
@@ -2262,7 +2376,7 @@
     <div class="seatShade" aria-hidden="true"></div>
     ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
-    <div class="nameBand tv"><span>${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>
+    <div class="nameBand tv"><span>${s2.icon ? s2.icon + " " : ""}${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>
     <div style=${`position:absolute;top:84px;${narrowTop ? "left:44px;right:44px" : "left:60px;width:520px"};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
       <div class="cmdName" style="max-width:100%">${s2.cmdrs.map((c2) => c2.name).join(" \xB7 ")}</div>
     </div>
@@ -2441,6 +2555,7 @@
     else if (r2.name === "watch") view = fe`<${Watch} />`;
     else if (r2.name === "host") view = fe`<${Host} />`;
     else if (r2.name === "players") view = fe`<${Players} />`;
+    else if (r2.name === "player") view = fe`<${Profile} k=${decodeURIComponent(r2.arg)} />`;
     else if (r2.name === "join") view = fe`<${Join} initial=${r2.arg} />`;
     else if (st.game && (st.role === "local" || st.role === "host")) view = fe`<${Table} />`;
     else view = fe`<${Setup} />`;
