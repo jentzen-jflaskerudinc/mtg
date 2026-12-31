@@ -565,7 +565,7 @@ function phoneGrid(n, W, H) {
   const lay = (cols) => {
     const rows = Math.ceil(n / cols);
     const w = (W - 2 * m - gap * (cols - 1)) / cols, h = (H - 2 * m - gap * (rows - 1) - strip) / rows;
-    return { cols, rows, w, h, s: fitScale(w, h) };
+    return { cols, rows, w, h, s: Math.min(1, w / SEAT_MIN_W, h / 480) }; // 480: tall enough for the roomy seat layout
   };
   const one = lay(1), two = lay(2);
   const L = n > 2 && two.s > one.s + 0.01 ? two : one;

@@ -1030,7 +1030,7 @@
     const lay = (cols) => {
       const rows = Math.ceil(n2 / cols);
       const w2 = (W2 - 2 * m2 - gap * (cols - 1)) / cols, h2 = (H2 - 2 * m2 - gap * (rows - 1) - strip) / rows;
-      return { cols, rows, w: w2, h: h2, s: fitScale(w2, h2) };
+      return { cols, rows, w: w2, h: h2, s: Math.min(1, w2 / SEAT_MIN_W, h2 / 480) };
     };
     const one = lay(1), two = lay(2);
     const L2 = n2 > 2 && two.s > one.s + 0.01 ? two : one;
