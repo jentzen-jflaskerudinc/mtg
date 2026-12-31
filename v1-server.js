@@ -93,7 +93,7 @@ function attachV1(server) {
     if (ws.role === 'host') return true;
     if (ws.role !== 'player' || ws.seat < 0) return false;
     // seated players run the table like the tablet does; only the host resets or changes the timer
-    return !['reset', 'timer', 'swap'].includes(a.type);
+    return !['reset', 'timer', 'swap', 'arrange'].includes(a.type);
   }
 
   function onMessage(ws, m) {
@@ -239,6 +239,14 @@ function attachV1(server) {
           // the host moved two chairs: each player keeps their own seat, so ownership travels with it
           const x = ws.room.game.seats[a.seat].owner, y = ws.room.game.seats[a.to].owner;
           next.seats.forEach((s, i) => { s.owner = i === a.seat ? y : i === a.to ? x : ws.room.game.seats[i].owner; });
+          for (const c of ws.room.clients) {
+            if (c.role !== 'player') continue;
+            const k = next.seats.findIndex((s) => s.owner === c.clientId);
+            if (k >= 0 && k !== c.seat) { c.seat = k; send(c, { t: 'sat', seat: k }); }
+          }
+        } else if (a.type === 'arrange') {
+          // the host re-seated the table: every player keeps their own seat wherever it went
+          next.seats.forEach((s, k) => { s.owner = ws.room.game.seats[a.order[k]].owner; });
           for (const c of ws.room.clients) {
             if (c.role !== 'player') continue;
             const k = next.seats.findIndex((s) => s.owner === c.clientId);

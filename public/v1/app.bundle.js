@@ -928,7 +928,67 @@
   var SEAT_MIN_W = 560;
   var SEAT_MIN_H = 400;
   var fitScale = (w2, h2) => Math.min(1, w2 / SEAT_MIN_W, h2 / SEAT_MIN_H);
-  var seatRot = (n2, i2) => ["tr", "tl", "top", "t3l", "t3m", "t3r"].includes((LAYOUTS[n2] || LAYOUTS[4])[i2]) ? 180 : 0;
+  function slotsFor(plan, W2, H2, upright) {
+    const m2 = 20, gap = 18;
+    const { t: t2, b: b2, l: l2, r: r2 } = plan;
+    const n2 = t2 + b2 + l2 + r2;
+    const mid = t2 + b2 > 0;
+    const cols = (l2 ? 1 : 0) + (r2 ? 1 : 0);
+    const cw = !cols ? 0 : mid ? Math.round((W2 - 2 * m2) * 0.27) : (W2 - 2 * m2 - (cols - 1) * gap) / cols;
+    const mx = m2 + (l2 ? cw + gap : 0), mw = W2 - 2 * m2 - (l2 ? cw + gap : 0) - (r2 ? cw + gap : 0);
+    const rows = (t2 ? 1 : 0) + (b2 ? 1 : 0);
+    const rh = (H2 - 2 * m2 - (rows > 1 ? gap : 0)) / Math.max(rows, 1);
+    const row = (cnt, y2, rot) => Array.from({ length: cnt }, (_2, k2) => {
+      const w2 = (mw - (cnt - 1) * gap) / cnt;
+      return { x: mx + k2 * (w2 + gap), y: y2, w: w2, h: rh, rot };
+    });
+    const col = (cnt, x2, rot) => Array.from({ length: cnt }, (_2, k2) => {
+      const h2 = (H2 - 2 * m2 - (cnt - 1) * gap) / cnt;
+      return { x: x2, y: m2 + k2 * (h2 + gap), w: cw, h: h2, rot };
+    });
+    const T2 = row(t2, m2, 180), B2 = row(b2, t2 ? m2 + rh + gap : m2, 0), L2 = col(l2, m2, 90), R2 = col(r2, W2 - m2 - cw, 270);
+    const seq = (B2.length ? [B2[0]] : []).concat(L2.slice().reverse(), T2, R2, B2.slice(1).reverse());
+    let spot = { x: W2 - 70, y: 70 };
+    if (n2 > 1) {
+      if (rows === 2 || !mid) spot = { x: mid ? mx + mw / 2 : W2 / 2, y: H2 / 2 };
+      else if (t2 + b2 > 1) {
+        const w2 = (mw - (t2 + b2 - 1) * gap) / (t2 + b2);
+        spot = { x: mx + w2 + gap / 2, y: H2 / 2 };
+      } else spot = { x: l2 ? mx - gap / 2 : mx + mw + gap / 2, y: H2 / 2 };
+    }
+    const slots = seq.map((q2) => __spreadProps(__spreadValues({}, q2), { rot: upright ? 0 : q2.rot, fit: true, solo: n2 === 1 }));
+    slots.spot = spot;
+    return slots;
+  }
+  function edgesOf(plan) {
+    const E2 = { t: [], b: [], l: [], r: [] };
+    let k2 = 0;
+    if (plan.b) E2.b[0] = k2++;
+    for (let i2 = plan.l - 1; i2 >= 0; i2--) E2.l[i2] = k2++;
+    for (let i2 = 0; i2 < plan.t; i2++) E2.t[i2] = k2++;
+    for (let i2 = 0; i2 < plan.r; i2++) E2.r[i2] = k2++;
+    for (let i2 = plan.b - 1; i2 >= 1; i2--) E2.b[i2] = k2++;
+    return E2;
+  }
+  var edgesToOrder = (E2) => (E2.b.length ? [E2.b[0]] : []).concat(E2.l.slice().reverse(), E2.t, E2.r, E2.b.slice(1).reverse());
+  function arrangeAt(plan, from, x2, y2, W2, H2) {
+    const E2 = edgesOf(plan);
+    let home = "b";
+    ["t", "b", "l", "r"].forEach((k2) => {
+      const i2 = E2[k2].indexOf(from);
+      if (i2 >= 0) {
+        home = k2;
+        E2[k2].splice(i2, 1);
+      }
+    });
+    const cap = { t: 3, b: 3, l: 2, r: 2 };
+    let edge = x2 < W2 * 0.2 ? "l" : x2 > W2 * 0.8 ? "r" : y2 < H2 / 2 ? "t" : "b";
+    if (E2[edge].length >= cap[edge]) edge = home;
+    const cnt = E2[edge].length;
+    const rel = edge === "l" || edge === "r" ? y2 / H2 : x2 / W2;
+    E2[edge].splice(Math.max(0, Math.min(cnt, Math.floor(rel * (cnt + 1)))), 0, from);
+    return { plan: { t: E2.t.length, b: E2.b.length, l: E2.l.length, r: E2.r.length }, order: edgesToOrder(E2) };
+  }
   var quadsFor = (n2, W2, H2) => {
     const Q2 = quadsAll(W2, H2);
     return (LAYOUTS[n2] || LAYOUTS[4]).map((k2) => Q2[k2]);
@@ -1043,11 +1103,14 @@
     const detPos = q2.wide && !q2.solo ? "left: 60px; width: 520px" : "left: 130px; right: 130px";
     const cmdr = g2.settings.commander;
     const art = s2.cmdrs[0] && (s2.cmdrs[0].art || s2.cmdrs[0].image);
-    const fs = q2.fit ? fitScale(q2.w, q2.h) : 1;
-    const iw = q2.w / fs, ih = q2.h / fs;
+    const turned = q2.rot === 90 || q2.rot === 270;
+    const lw = turned ? q2.h : q2.w, lh = turned ? q2.w : q2.h;
+    const fs = q2.fit ? fitScale(lw, lh) : 1;
+    const iw = lw / fs, ih = lh / fs;
+    const move = q2.rot === 180 ? `translate(${q2.w}px,${q2.h}px) rotate(180deg) ` : q2.rot === 90 ? `translate(${q2.w}px,0px) rotate(90deg) ` : q2.rot === 270 ? `translate(0px,${q2.h}px) rotate(270deg) ` : "";
+    const inStyle = { right: "auto", bottom: "auto", width: iw + "px", height: ih + "px", transformOrigin: "0 0", transform: move + `scale(${fs})` };
     const tint = MTG.seatColor(g2, i2);
     const compact = ih < 440;
-    const inStyle = fs === 1 ? { transform: q2.rot ? "rotate(180deg)" : "none" } : { right: "auto", bottom: "auto", width: iw + "px", height: ih + "px", transformOrigin: "0 0", transform: (q2.rot ? `translate(${q2.w}px,${q2.h}px) rotate(180deg) ` : "") + `scale(${fs})` };
     return fe`<div class=${"seat" + (mark ? " " + mark : "")} data-seat=${i2} style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}>
     <div class="seatIn" style=${inStyle}>
       ${art && fe`<div class="seatArt" aria-hidden="true" style=${{ backgroundImage: `url("${art}")` }}></div>`}
@@ -1120,41 +1183,79 @@
     const st = useStore();
     const g2 = st.game;
     const [menu, setMenu] = G(-1);
+    const [menuTab, setMenuTab] = G("");
     const n2 = g2.seats.length;
     const timerOn = g2.settings.timerOn;
     const vp = useViewport();
-    const { drag, handlers } = useSeatDrag(n2);
-    const [menuTab, setMenuTab] = G("");
+    const plan = MTG.planOf(g2);
+    const dims = Q({ W: 1240, H: 992 });
+    const { drag, handlers } = useSeatDrag(g2, plan, dims);
     return fe`<${Stage} turnPortrait minRatio=${1.25} render=${(W2, H2) => {
-      const quads = quadsFor(n2, W2, H2);
+      dims.current = { W: W2, H: H2 };
+      const slots = slotsFor(drag ? drag.plan : plan, W2, H2);
+      const place = drag ? drag.order : null;
+      const slotOf = (i2) => place ? place.indexOf(i2) : i2;
       return fe`<div class="tbl dragTbl" ...${handlers} style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
-    ${quads.map((q2, i2) => fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${q2} canEdit=${true} mark=${!drag ? "" : drag.from === i2 ? "dragFrom" : drag.over === i2 ? "dragOver" : ""} showActive=${TURNS && n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`)}
+    ${g2.seats.map((_2, i2) => {
+        const home = slots[slotOf(i2)];
+        if (drag && drag.from === i2) {
+          const w2 = home.w * 0.62, h2 = home.h * 0.62;
+          return fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${__spreadProps(__spreadValues({}, home), { x: drag.x - w2 / 2, y: drag.y - h2 / 2, w: w2, h: h2 })} canEdit=${true} mark="dragging" showActive=${false} onMenu=${setMenu} />`;
+        }
+        return fe`<${Seat} key=${i2} g=${g2} i=${i2} q=${home} canEdit=${true} showActive=${TURNS && n2 > 1 && g2.active === i2 && !MTG.isDead(g2, i2)} onMenu=${setMenu} />`;
+      })}
+    ${drag && (() => {
+        const q2 = slots[slotOf(drag.from)];
+        return fe`<div class="dropSlot" style=${`left:${q2.x}px;top:${q2.y}px;width:${q2.w}px;height:${q2.h}px`}></div>`;
+      })()}
     ${TURNS && n2 > 1 && fe`<${EndTurn} g=${g2} x=${W2 / 2} y=${H2 / 2} enabled=${true} />`}
     ${TURNS && n2 === 1 && timerOn && fe`<${SoloClock} g=${g2} />`}
-    ${!PREVIEW && !TURNS && fe`<${TvButton} x=${n2 === 1 ? W2 - 70 : W2 / 2} y=${n2 === 1 ? 70 : H2 / 2} onPair=${() => {
+    ${!PREVIEW && !TURNS && !drag && fe`<${TvButton} x=${slots.spot.x} y=${slots.spot.y} onPair=${() => {
         setMenuTab("host");
         setMenu(0);
       }} />`}
     ${PREVIEW && fe`<${PreviewBar} />`}
   </div>`;
     }} />
-  ${drag && fe`<div class="sitBanner">DROP ON ANOTHER SEAT TO SWAP PLACES</div>
-    <div class="dragGhost" style=${`left:${drag.x}px;top:${drag.y}px`}>${MTG.seatLabel(g2, drag.from).toUpperCase()}</div>`}
-  ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} start=${menuTab} rot=${menuTab ? 0 : vp.h > vp.w ? 0 : seatRot(n2, menu)} isHost=${true} onClose=${() => {
+  ${drag && fe`<div class="sitBanner">DRAG TO ANY EDGE OF THE TABLE · LET GO TO SEAT</div>`}
+  ${menu >= 0 && fe`<${Menu} g=${g2} i=${menu} start=${menuTab} rot=${menuTab || vp.h > vp.w ? 0 : slotsFor(plan, 1240, 992)[menu].rot} isHost=${true} onClose=${() => {
       setMenu(-1);
       setMenuTab("");
     }} />`}`;
   }
-  function useSeatDrag(n2) {
+  function useSeatDrag(g2, plan, dims) {
     const [drag, setDrag] = G(null);
     const press = Q(null);
-    const seatAt = (x2, y2) => {
-      const els = document.elementsFromPoint ? document.elementsFromPoint(x2, y2) : [];
-      for (let k2 = 0; k2 < els.length; k2++) {
-        const el = els[k2].closest ? els[k2].closest("[data-seat]") : null;
-        if (el) return Number(el.getAttribute("data-seat"));
+    const live = Q({ g: g2, plan });
+    live.current = { g: g2, plan };
+    const n2 = g2.seats.length;
+    const toTable = (cx, cy) => {
+      const el = document.getElementById("stage");
+      const { W: W2, H: H2 } = dims.current;
+      if (!el) return { x: cx, y: cy };
+      const r2 = el.getBoundingClientRect();
+      let dx = cx - (r2.left + r2.width / 2), dy = cy - (r2.top + r2.height / 2);
+      const turned = r2.height > r2.width;
+      const k2 = (turned ? r2.height : r2.width) / W2;
+      if (turned) {
+        const t2 = dx;
+        dx = dy;
+        dy = -t2;
+      }
+      return { x: dx / k2 + W2 / 2, y: dy / k2 + H2 / 2 };
+    };
+    const seatAt = (p2) => {
+      const { W: W2, H: H2 } = dims.current;
+      const slots = slotsFor(live.current.plan, W2, H2);
+      for (let k2 = 0; k2 < slots.length; k2++) {
+        const q2 = slots[k2];
+        if (p2.x >= q2.x && p2.x <= q2.x + q2.w && p2.y >= q2.y && p2.y <= q2.y + q2.h) return k2;
       }
       return -1;
+    };
+    const preview = (from, p2) => {
+      const { W: W2, H: H2 } = dims.current;
+      return __spreadValues({ from, x: p2.x, y: p2.y }, arrangeAt(live.current.plan, from, p2.x, p2.y, W2, H2));
     };
     const clear = () => {
       const p2 = press.current;
@@ -1166,16 +1267,18 @@
     const handlers = n2 < 2 ? {} : {
       onPointerDown: (e2) => {
         if (e2.button || press.current) return;
-        const i2 = seatAt(e2.clientX, e2.clientY);
+        if (e2.target && e2.target.closest && e2.target.closest(".tvBtn")) return;
+        const at = toTable(e2.clientX, e2.clientY);
+        const i2 = seatAt(at);
         if (i2 < 0) return;
-        const p2 = { id: e2.pointerId, i: i2, x: e2.clientX, y: e2.clientY, live: false };
+        const p2 = { id: e2.pointerId, i: i2, sx: e2.clientX, sy: e2.clientY, at, live: false };
         p2.t = setTimeout(() => {
           p2.live = true;
           try {
             if (navigator.vibrate) navigator.vibrate(15);
           } catch (e3) {
           }
-          setDrag({ from: i2, over: i2, x: p2.x, y: p2.y });
+          setDrag(preview(i2, p2.at));
         }, 500);
         press.current = p2;
       },
@@ -1183,12 +1286,11 @@
         const p2 = press.current;
         if (!p2 || e2.pointerId !== p2.id) return;
         if (!p2.live) {
-          if (Math.abs(e2.clientX - p2.x) + Math.abs(e2.clientY - p2.y) > 14) clear();
+          if (Math.abs(e2.clientX - p2.sx) + Math.abs(e2.clientY - p2.sy) > 14) clear();
           return;
         }
-        p2.x = e2.clientX;
-        p2.y = e2.clientY;
-        setDrag({ from: p2.i, over: seatAt(p2.x, p2.y), x: p2.x, y: p2.y });
+        p2.at = toTable(e2.clientX, e2.clientY);
+        setDrag(preview(p2.i, p2.at));
       },
       onPointerUp: (e2) => {
         const p2 = press.current;
@@ -1200,8 +1302,8 @@
           };
           addEventListener("click", kill, true);
           setTimeout(() => removeEventListener("click", kill, true), 80);
-          const to = seatAt(e2.clientX, e2.clientY);
-          if (to >= 0 && to !== p2.i) dispatch({ type: "swap", seat: p2.i, to });
+          const d2 = preview(p2.i, toTable(e2.clientX, e2.clientY));
+          dispatch({ type: "arrange", order: d2.order, plan: d2.plan });
         }
         clear();
       },
@@ -1776,12 +1878,12 @@
     const up = MTG.upNext(g2);
     const nextSeat = up.seat;
     return fe`<${Stage} turnPortrait minRatio=${1.3} render=${(W2, H2) => {
-      const quads = quadsFor(n2, W2, H2);
+      const quads = slotsFor(MTG.planOf(g2), W2, H2, true);
       return fe`<div class="tbl" style=${`position:relative;width:${W2}px;height:${H2}px;overflow:hidden`}>
     ${page === 0 ? fe`
       ${quads.map((q2, i2) => fe`<${TvSeat} key=${i2} g=${g2} i=${i2} q=${q2} />`)}
       <${Motes} g=${g2} quads=${quads} W=${W2} H=${H2} />
-      ${n2 > 1 && fe`<div style=${`position:absolute;left:${W2 / 2}px;top:${H2 / 2}px;width:300px;height:0;margin-left:-150px;z-index:12`}>
+      ${n2 > 1 && fe`<div style=${`position:absolute;left:${quads.spot.x}px;top:${quads.spot.y}px;width:300px;height:0;margin-left:-150px;z-index:12`}>
         ${TURNS && fe`<div style="position:absolute;left:-90px;right:-90px;bottom:42px;display:flex;justify-content:center"><span class="hubTag" style="color:var(--bright);font-size:15px;letter-spacing:0.11em">${MTG.seatLabel(g2, g2.active).toUpperCase()}'S TURN</span></div>
         <div style="position:absolute;left:0;right:0;top:-32px;height:63px;display:flex;justify-content:center">
           <div id="timerPlate" class=${rem !== null && rem <= 30 ? "low" : ""}>${rem === null ? fe`<span class="s">TURN ${g2.round}</span>` : rem <= 0 ? fe`<span class="s">TIME!</span>` : fe`<span class="t">${fmt(rem)}</span>`}</div>
