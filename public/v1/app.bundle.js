@@ -1310,10 +1310,8 @@
       ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && fe`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g2, i2) && fe`<div class="outVeil" aria-hidden="true">${s2.out ? "CONCEDED" : "DEFEATED"}</div>`}
-      <div style=${`position:absolute;top:${compact ? 14 : 40}px;${centerPos};display:flex;justify-content:center;z-index:2`}>
-        ${!canEdit ? fe`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g2, i2).toUpperCase()}</div>` : fe`<button class="nameIn nameBtn" aria-label="Edit player name" style=${tint && !art ? { borderColor: tint } : null} onClick=${() => openName(i2)}>${s2.name || fe`<span style="opacity:0.45">Player Name</span>`}</button>`}
-      </div>
-      <div style=${`position:absolute;top:${compact ? 72 : 102}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
+      ${!canEdit ? fe`<div class=${"nameBand" + (compact ? " compact" : "")}><span>${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>` : fe`<button class=${"nameBand" + (compact ? " compact" : "")} aria-label="Edit player name" onClick=${() => openName(i2)}><span>${s2.name ? s2.name.toUpperCase() : fe`<i>PLAYER NAME</i>`}</span></button>`}
+      <div style=${`position:absolute;top:${compact ? 62 : 84}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x2) => fe`<div class="detLine"><b>${x2.label}</b><span> ${x2.text}</span></div>`)}
         ${canEdit && cmdr && !s2.cmdrs.length && !det.length && fe`<button class="addCmdr" style="pointer-events:auto" onClick=${() => set({ cmdrPick: i2 })}>+ COMMANDER</button>`}
       </div>
@@ -2274,8 +2272,8 @@
     <div class="seatShade" aria-hidden="true"></div>
     ${tint && !art && fe`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
-    <div style=${`position:absolute;top:30px;${narrowTop ? "left:44px;right:44px" : "left:60px;width:520px"};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
-      <div class="pName" style=${tint && !art ? { borderColor: tint } : null}>${MTG.seatLabel(g2, i2).toUpperCase()}</div>
+    <div class="nameBand tv"><span>${MTG.seatLabel(g2, i2).toUpperCase()}</span></div>
+    <div style=${`position:absolute;top:84px;${narrowTop ? "left:44px;right:44px" : "left:60px;width:520px"};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
       <div class="cmdName" style="max-width:100%">${s2.cmdrs.map((c2) => c2.name).join(" \xB7 ")}</div>
     </div>
     <div style="position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;z-index:2">

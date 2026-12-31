@@ -765,10 +765,9 @@ function Seat({ g, i, q, onMenu, canEdit, showActive, mark }) {
       ${tint && !art && html`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
       ${showActive && html`<div class="activeEdge" aria-hidden="true"></div>`}
       ${MTG.isDead(g, i) && html`<div class="outVeil" aria-hidden="true">${s.out ? 'CONCEDED' : 'DEFEATED'}</div>`}
-      <div style=${`position:absolute;top:${compact ? 14 : 40}px;${centerPos};display:flex;justify-content:center;z-index:2`}>
-        ${!canEdit ? html`<div class="nameIn" style="display:flex;align-items:center;justify-content:center;border-color:rgba(201,162,39,0.3)">${MTG.seatLabel(g, i).toUpperCase()}</div>` : html`<button class="nameIn nameBtn" aria-label="Edit player name" style=${tint && !art ? { borderColor: tint } : null} onClick=${() => openName(i)}>${s.name || html`<span style="opacity:0.45">Player Name</span>`}</button>`}
-      </div>
-      <div style=${`position:absolute;top:${compact ? 72 : 102}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
+      ${!canEdit ? html`<div class=${'nameBand' + (compact ? ' compact' : '')}><span>${MTG.seatLabel(g, i).toUpperCase()}</span></div>`
+        : html`<button class=${'nameBand' + (compact ? ' compact' : '')} aria-label="Edit player name" onClick=${() => openName(i)}><span>${s.name ? s.name.toUpperCase() : html`<i>PLAYER NAME</i>`}</span></button>`}
+      <div style=${`position:absolute;top:${compact ? 62 : 84}px;${detPos};display:flex;flex-direction:column;align-items:center;gap:3px;pointer-events:none;z-index:2`}>
         ${det.map((x) => html`<div class="detLine"><b>${x.label}</b><span> ${x.text}</span></div>`)}
         ${canEdit && cmdr && !s.cmdrs.length && !det.length && html`<button class="addCmdr" style="pointer-events:auto" onClick=${() => set({ cmdrPick: i })}>+ COMMANDER</button>`}
       </div>
@@ -1536,8 +1535,8 @@ function TvSeat({ g, i, q }) {
     <div class="seatShade" aria-hidden="true"></div>
     ${tint && !art && html`<div class="seatTint" aria-hidden="true" style=${tintStyle(tint, !!art)}></div>`}
     <div class="activeGlow"></div>
-    <div style=${`position:absolute;top:30px;${narrowTop ? 'left:44px;right:44px' : 'left:60px;width:520px'};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
-      <div class="pName" style=${tint && !art ? { borderColor: tint } : null}>${MTG.seatLabel(g, i).toUpperCase()}</div>
+    <div class="nameBand tv"><span>${MTG.seatLabel(g, i).toUpperCase()}</span></div>
+    <div style=${`position:absolute;top:84px;${narrowTop ? 'left:44px;right:44px' : 'left:60px;width:520px'};display:flex;flex-direction:column;align-items:center;gap:2px;z-index:2`}>
       <div class="cmdName" style="max-width:100%">${s.cmdrs.map((c) => c.name).join(' · ')}</div>
     </div>
     <div style="position:absolute;top:50%;left:0;right:0;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;z-index:2">
